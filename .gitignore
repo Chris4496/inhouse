@@ -1,7 +1,9 @@
 node_modules/
-dist/
-build/
-release/
-.cache/
+/dist/
+/build/
+/release/
+/.cache/
+# Build output of the vendored pi packages.
+/vendor/pi/packages/*/dist/
 .DS_Store
 *.log

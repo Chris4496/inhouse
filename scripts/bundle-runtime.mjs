@@ -3,16 +3,12 @@
  * Assembles build/runtime: everything the app needs besides the model weights.
  *
  *   build/runtime/
- *     agent/    pi (built from a clean clone of pi-slm) + extensions
+ *     agent/    pi (built from vendor/pi) + extensions
  *     llama/    llama-server and its dylibs (pinned llama.cpp release)
  *     python/   standalone CPython with markitdown and ddgs installed
  *     bin/      fd and rg for pi's find/grep tools, and the OCR helper
  *
- * pi is built from a clone so the pi-slm working tree is never modified and
- * the packaged agent always matches a commit.
- *
  * Usage: node scripts/bundle-runtime.mjs [--only agent,llama,python,bin,extensions] [--force]
- * Env:   PI_SLM_REPO (default ../pi-slm), PI_SLM_REF (default HEAD)
  */
 
 import { spawnSync } from "node:child_process";
@@ -26,6 +22,7 @@ import {
 	readFileSync,
 	realpathSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -34,8 +31,8 @@ import { fileURLToPath } from "node:url";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CACHE = join(ROOT, ".cache");
 const RUNTIME = join(ROOT, "build", "runtime");
-const PI_SLM_REPO = process.env.PI_SLM_REPO ?? resolve(ROOT, "..", "pi-slm");
-const PI_SLM_REF = process.env.PI_SLM_REF ?? "HEAD";
+/** The vendored pi source. */
+const PI = join(ROOT, "vendor", "pi");
 
 const PLATFORM = `${process.platform}-${process.arch}`;
 if (PLATFORM !== "darwin-arm64") {
@@ -127,35 +124,41 @@ function findFile(directory, name) {
 	throw new Error(`${name} not found under ${directory}`);
 }
 
-function clonePiSlm() {
-	const clone = join(CACHE, "pi-slm");
-	const commit = run("git", ["-C", PI_SLM_REPO, "rev-parse", PI_SLM_REF], { capture: true }).trim();
-	const marker = join(clone, ".pi-desk-built");
-	if (!force && existsSync(marker) && readFileSync(marker, "utf8").trim() === commit) {
-		console.log(`pi-slm ${commit.slice(0, 8)} already built`);
-		return { clone, commit };
-	}
-	const dirty = run("git", ["-C", PI_SLM_REPO, "status", "--porcelain"], { capture: true }).trim();
-	if (dirty) console.warn(`Warning: pi-slm has uncommitted changes; only commit ${commit.slice(0, 8)} is bundled.`);
-
-	rmSync(clone, { recursive: true, force: true });
-	mkdirSync(CACHE, { recursive: true });
-	run("git", ["clone", "--quiet", "--no-hardlinks", PI_SLM_REPO, clone]);
-	run("git", ["-C", clone, "checkout", "--quiet", "--detach", commit]);
-	run("npm", ["ci", "--ignore-scripts", "--no-fund", "--no-audit"], { cwd: clone });
+/** Newest modification time among pi's sources, to tell whether it needs rebuilding. */
+function piSourceStamp() {
+	let newest = statSync(join(PI, "package-lock.json")).mtimeMs;
 	for (const pkg of PI_PACKAGES) {
-		const cwd = join(clone, "packages", pkg);
+		const directory = join(PI, "packages", pkg);
+		newest = Math.max(newest, statSync(join(directory, "package.json")).mtimeMs);
+		for (const entry of readdirSync(join(directory, "src"), { withFileTypes: true, recursive: true })) {
+			if (entry.isFile()) newest = Math.max(newest, statSync(join(entry.parentPath, entry.name)).mtimeMs);
+		}
+	}
+	return String(newest);
+}
+
+/** Installs pi's dependencies and compiles its packages, unless that is already done for this source. */
+function buildPi() {
+	const marker = join(CACHE, "pi-built");
+	const stamp = piSourceStamp();
+	if (!force && existsSync(marker) && readFileSync(marker, "utf8") === stamp) {
+		console.log("pi is already built from the current source");
+		return;
+	}
+	run("npm", ["ci", "--ignore-scripts", "--no-fund", "--no-audit"], { cwd: PI });
+	for (const pkg of PI_PACKAGES) {
+		const cwd = join(PI, "packages", pkg);
 		// pi-ai's build script first regenerates its model catalogs from live
-		// provider APIs, which no longer matches the commit. Compile what is committed.
-		if (pkg === "ai") run(join(clone, "node_modules", ".bin", "tsgo"), ["-p", "tsconfig.build.json"], { cwd });
+		// provider APIs, which no longer matches the source. Compile what is here.
+		if (pkg === "ai") run(join(PI, "node_modules", ".bin", "tsgo"), ["-p", "tsconfig.build.json"], { cwd });
 		else run("npm", ["run", "build"], { cwd });
 	}
-	writeFileSync(marker, `${commit}\n`);
-	return { clone, commit };
+	mkdirSync(CACHE, { recursive: true });
+	writeFileSync(marker, stamp);
 }
 
 function bundleAgent() {
-	const { clone, commit } = clonePiSlm();
+	buildPi();
 	const agentDir = freshDir(join(RUNTIME, "agent"));
 	const tarballDir = freshDir(join(CACHE, "tarballs"));
 
@@ -163,7 +166,7 @@ function bundleAgent() {
 	for (const pkg of PI_PACKAGES) {
 		const packed = JSON.parse(
 			run("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", tarballDir], {
-				cwd: join(clone, "packages", pkg),
+				cwd: join(PI, "packages", pkg),
 				capture: true,
 			}),
 		)[0];
@@ -171,17 +174,16 @@ function bundleAgent() {
 	}
 	// web-search's own dependencies; resolved from the agent's node_modules.
 	const webSearchPackage = JSON.parse(
-		readFileSync(join(clone, ".pi", "extensions", "web-search", "package.json"), "utf8"),
+		readFileSync(join(PI, "extensions", "web-search", "package.json"), "utf8"),
 	);
-	// `overrides` pins the pi packages to the fork's tarballs; without it npm
-	// would pull the upstream releases named in the shrinkwrap.
+	// `overrides` pins the pi packages to the tarballs built here; without it
+	// npm would pull the upstream releases named in the shrinkwrap.
 	writeFileSync(
 		join(agentDir, "package.json"),
 		`${JSON.stringify(
 			{
 				private: true,
 				type: "module",
-				piSlmCommit: commit,
 				dependencies: { ...dependencies, ...webSearchPackage.dependencies },
 				overrides: dependencies,
 			},
@@ -194,14 +196,12 @@ function bundleAgent() {
 }
 
 function bundleExtensions() {
-	const clone = join(CACHE, "pi-slm");
-	if (!existsSync(clone)) throw new Error("Run the agent step first.");
 	const target = freshDir(join(RUNTIME, "agent", "extensions"));
 	cpSync(join(ROOT, "agent", "extensions"), target, { recursive: true });
 	const webSearch = join(target, "web-search");
 	mkdirSync(webSearch);
 	for (const file of ["index.ts", "ddgs_bridge.py"]) {
-		cpSync(join(clone, ".pi", "extensions", "web-search", file), join(webSearch, file));
+		cpSync(join(PI, "extensions", "web-search", file), join(webSearch, file));
 	}
 }
 
@@ -226,8 +226,6 @@ async function bundleLlama() {
 }
 
 function bundlePython() {
-	const clone = join(CACHE, "pi-slm");
-	if (!existsSync(clone)) throw new Error("Run the agent step first.");
 	const installDir = join(CACHE, "python");
 	run("uv", ["python", "install", PYTHON_VERSION, "--install-dir", installDir]);
 	const distribution = readdirSync(installDir).find(
@@ -241,15 +239,7 @@ function bundlePython() {
 	cpSync(realpathSync(join(installDir, distribution)), target, { recursive: true, verbatimSymlinks: true });
 	const python = join(target, "bin", "python3");
 
-	const requirements = new Set();
-	for (const extension of ["web-search", "enhanced-read"]) {
-		const file = join(clone, ".pi", "extensions", extension, "requirements.txt");
-		for (const line of readFileSync(file, "utf8").split("\n")) {
-			if (line.trim() && !line.trim().startsWith("#")) requirements.add(line.trim());
-		}
-	}
-	const requirementsFile = join(CACHE, "requirements.txt");
-	writeFileSync(requirementsFile, `${[...requirements].join("\n")}\n`);
+	const requirementsFile = join(PI, "requirements.txt");
 	run("uv", ["pip", "install", "--python", python, "--break-system-packages", "--link-mode", "copy", "-r", requirementsFile]);
 
 	// Console scripts carry an absolute shebang, so they break once the app is
@@ -276,7 +266,7 @@ function bundlePython() {
 }
 
 /**
- * Builds the OCR helper and installs it as `tesseract`, the command pi-slm's
+ * Builds the OCR helper and installs it as `tesseract`, the command pi's
  * read tool runs for images. It targets macOS 13 so it also runs on systems
  * older than the build machine.
  */

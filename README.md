@@ -4,7 +4,7 @@ A desktop assistant for everyday office work that runs a small language model on
 
 It reads documents (PDF, Word, Excel, PowerPoint), compares files, searches the web, and saves what it writes into a folder you choose.
 
-Pi Desk is a shell around [pi-slm](https://github.com/Chris4496/pi-slm), a fork of the pi agent harness tuned for small models. Everything pi needs ships inside the app.
+Pi Desk is a shell around pi, an agent harness, in a version tuned for small models. pi's source is included in this repository under `vendor/pi`, and everything pi needs ships inside the app.
 
 Status: early. macOS on Apple Silicon only.
 
@@ -19,7 +19,7 @@ Pi Desk.app
 │   └─ pi agents, RPC mode        one per live chat, on Electron's own Node
 │        └─ extensions            guard, local-model, ask, enhanced-read, web-search
 └─ Resources/runtime              built by `npm run bundle`
-    ├─ agent/                     pi-slm at a pinned commit + extensions
+    ├─ agent/                     pi (built from vendor/pi) + extensions
     ├─ llama/                     pinned llama.cpp release
     ├─ python/                    standalone CPython with markitdown and ddgs
     └─ bin/                       fd, rg, OCR helper
@@ -49,7 +49,7 @@ pi compacts a conversation only between replies, so one reply with many tool ste
 
 ## Reading images
 
-The catalog's smaller models cannot see images, so the read tool turns them into text first. pi-slm's read tool runs a `tesseract` command for that; the app ships its own program under that name (`native/ocr.swift`), which uses the Vision framework built into macOS. It recognises text on the device, detects the language, and turns sideways photos upright before reading. Scanned PDFs without a text layer are not covered: only image files go through it.
+The catalog's smaller models cannot see images, so the read tool turns them into text first. pi's read tool runs a `tesseract` command for that; the app ships its own program under that name (`native/ocr.swift`), which uses the Vision framework built into macOS. It recognises text on the device, detects the language, and turns sideways photos upright before reading. Scanned PDFs without a text layer are not covered: only image files go through it.
 
 ## What the assistant can touch
 
@@ -71,7 +71,7 @@ The window is React with Tailwind CSS (v4). Components carry utility classes; `s
 
 ## Develop
 
-Requirements: Node 22.19+, `git`, `uv`, the Xcode command line tools (for `swiftc`), and pi-slm checked out next to this repository (or `PI_SLM_REPO` pointing at it).
+Requirements: Node 22.19+, `uv`, and the Xcode command line tools (for `swiftc`). No other repository is needed.
 
 ```bash
 npm install
@@ -79,7 +79,7 @@ npm run bundle     # builds build/runtime; needs network; about 560 MB
 npm start          # run the app
 ```
 
-`npm run bundle` builds pi from a clean clone of pi-slm at `PI_SLM_REF` (default `HEAD`), so uncommitted changes there are not picked up and the pi-slm working tree is never touched. Rebuild parts with `--only agent,extensions,llama,python,bin`.
+`npm run bundle` compiles pi from `vendor/pi` and rebuilds it when a source file there changes. To change how pi behaves, edit it there; `vendor/pi/README.md` says where the copy came from. Rebuild parts with `--only agent,extensions,llama,python,bin`.
 
 | Command | What it does |
 | --- | --- |
@@ -100,7 +100,7 @@ User data lives in `~/Library/Application Support/Pi Desk`: `models/`, `sessions
 
 - **Signing and notarisation.** The build is unsigned, so it runs on the machine that built it but Gatekeeper blocks it elsewhere. `electron-builder.yml` has hardened runtime and entitlements ready; they are untested because that needs an Apple Developer ID.
 - **Auto-update**, an app icon, Intel Macs, Windows and Linux.
-- **pi-slm's harness plan** (task state, bounded retries, artifact store). The app only applies the general profile through pi's existing flags.
+- **The small-model harness plan** in `vendor/pi/AGENTIC-HARNESS-PLAN.md` (task state, artifact store). The app only applies the general profile through pi's existing flags.
 
 ## Licences
 

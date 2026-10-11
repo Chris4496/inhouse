@@ -1,5 +1,5 @@
 /**
- * `ask` for the desktop app. Same contract as pi-slm's ask tool, but it uses the
+ * `ask` for the desktop app. It uses the
  * RPC dialog protocol so the question appears in the app window.
  */
 

@@ -1,6 +1,6 @@
 // Text recognition for images, using the Vision framework that ships with macOS.
 //
-// pi-slm's read tool runs `tesseract <image> stdout --psm 6` when the model
+// pi's read tool runs `tesseract <image> stdout --psm 6` when the model
 // cannot see images. This program is installed under that name and accepts the
 // same arguments, so the tool works without bundling Tesseract and its language
 // data. Recognition runs on the device; nothing is sent anywhere.
