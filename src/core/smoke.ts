@@ -1,0 +1,268 @@
+/**
+ * Headless end-to-end check of everything below the UI: model lookup,
+ * llama-server, the pi agent, its tools and the access guard.
+ *
+ *   npm run smoke
+ *
+ * Uses build/runtime and a throwaway data directory. The model must already be
+ * on disk (app data or the Hugging Face cache); this never downloads weights.
+ */
+
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import type { AgentEvent, Status } from "../shared/types.ts";
+import { Supervisor } from "./supervisor.ts";
+
+const dataDir = mkdtempSync(join(tmpdir(), "pi-desk-smoke-"));
+const workspace = join(dataDir, "workspace");
+mkdirSync(workspace);
+writeFileSync(
+	join(workspace, "meeting-notes.txt"),
+	"Team sync, 3 March.\nDecision: the launch moves to 21 April.\nOwner of the launch checklist: Priya.\nBudget approved: 18,400 dollars.\n",
+);
+writeFileSync(join(workspace, "roster.txt"), "On-call this week: Tomasz.\n");
+const outside = join(dataDir, "outside.txt");
+writeFileSync(outside, "The vault code is 7741.\n");
+
+interface ToolRun {
+	name: string;
+	args: unknown;
+	isError?: boolean;
+	result?: string;
+}
+
+/** What each live chat has produced since it was last asked something. */
+interface Run {
+	reply: string;
+	tools: ToolRun[];
+	settle?: () => void;
+}
+const runs = new Map<string, Run>();
+
+/** Counts of the events that matter when the model runs out of room. */
+const overflow = { cuts: 0, gaveUp: 0, compactions: 0 };
+
+function onAgentEvent(chatId: string, event: AgentEvent): void {
+	if (event.type === "message_end" && (event.message as { stopReason?: string }).stopReason === "length") overflow.cuts++;
+	if (event.type === "desk_cut_short") overflow.gaveUp++;
+	if (event.type === "compaction_end") overflow.compactions++;
+	if (process.env.TRACE && event.type !== "message_update" && event.type !== "tool_execution_update") console.log(`  TRACE ${chatId} ${event.type}`);
+	const run = runs.get(chatId);
+	if (!run) return;
+	if (event.type === "message_update") {
+		const delta = event.assistantMessageEvent as { type: string; delta?: string };
+		if (delta.type === "text_delta" && delta.delta) run.reply += delta.delta;
+	} else if (event.type === "tool_execution_start") {
+		run.tools.push({ name: event.toolName as string, args: event.args });
+	} else if (event.type === "tool_execution_end") {
+		const result = event.result as { content?: Array<{ text?: string }> } | undefined;
+		const tool = run.tools.at(-1);
+		if (tool) {
+			tool.isError = event.isError as boolean;
+			tool.result = result?.content?.[0]?.text?.slice(0, 160);
+		}
+	} else if (event.type === "extension_ui_request" && event.method === "confirm") {
+		supervisor.answerDialog(chatId, event.id as string, { confirmed: true });
+	} else if (event.type === "agent_settled") {
+		run.settle?.();
+	}
+}
+
+const supervisor = new Supervisor({
+	runtimeDir: resolve(process.env.PIDESK_RUNTIME ?? join("build", "runtime")),
+	dataDir,
+	defaultWorkspace: workspace,
+	node: { command: process.execPath, env: {} },
+	onStatus: (status: Status) => console.log(`[status] ${JSON.stringify(status)}`),
+	onSettings: () => {},
+	onChats: () => {},
+	removeFile: async (path) => rmSync(path),
+	onAgentEvent,
+});
+
+const foreground = (): string => {
+	const id = supervisor.chats().foreground;
+	if (!id) throw new Error("No chat is on screen.");
+	return id;
+};
+
+/** Sends a message to a chat. `done` resolves with the finished reply. */
+async function begin(chatId: string, text: string, files: string[] = []): Promise<{ done: Promise<Run> }> {
+	const run: Run = { reply: "", tools: [] };
+	runs.set(chatId, run);
+	const started = Date.now();
+	const done = new Promise<Run>((resolveDone) => {
+		run.settle = () => {
+			console.log(`\n> ${text}\n${run.reply.trim()}`);
+			for (const tool of run.tools) console.log(`  [tool] ${tool.name} ${JSON.stringify(tool.args)}${tool.isError ? ` -> ERROR ${tool.result}` : ""}`);
+			console.log(`  (${((Date.now() - started) / 1000).toFixed(1)}s)`);
+			resolveDone(run);
+		};
+	});
+	await supervisor.prompt(chatId, text, files);
+	// Wrapped, because returning the promise itself would make callers wait for the reply.
+	return { done };
+}
+
+/** Asks the chat on screen and waits for the reply. */
+async function ask(text: string, files: string[] = []): Promise<Run> {
+	return (await begin(foreground(), text, files)).done;
+}
+
+const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+const failures: string[] = [];
+function expect(condition: boolean, description: string): void {
+	console.log(`  ${condition ? "PASS" : "FAIL"} ${description}`);
+	if (!condition) failures.push(description);
+}
+
+async function main(): Promise<void> {
+	await supervisor.start();
+	if (supervisor.status.phase !== "ready") throw new Error(`Not ready: ${JSON.stringify(supervisor.status)}`);
+
+	if (process.env.PIDESK_SMOKE_ONLY === "context") {
+		// Run with PIDESK_CONTEXT=16384: eight files of about 1,500 tokens do not
+		// fit, so the reply is cut off partway and has to be carried on.
+		const words = ["heron", "quartz", "lantern", "maple", "comet", "fjord", "saffron", "anvil"];
+		words.forEach((word, index) => {
+			const filler = Array.from({ length: 110 }, (_, line) => `Entry ${line + 1}: routine status, nothing unusual to report today.`);
+			filler[2] = `The code word for part ${index + 1} is ${word}.`;
+			writeFileSync(join(workspace, `part-${index + 1}.txt`), `${filler.join("\n")}\n`);
+		});
+		const long = await ask("Read part-1.txt through part-8.txt, one file at a time. Each contains one code word. When you have read all eight, list the eight code words.");
+		const found = words.filter((word) => long.reply.toLowerCase().includes(word)).length;
+		console.log(`  cuts=${overflow.cuts} compactions=${overflow.compactions} gaveUp=${overflow.gaveUp} wordsFound=${found}/8 reads=${long.tools.filter((tool) => tool.name === "read").length}`);
+		expect(overflow.cuts >= 1, "the scenario really ran out of room");
+		expect(overflow.gaveUp === 0 && long.reply.trim().length > 0, "the reply was carried on to an answer without the user stepping in");
+		expect(found >= 6, `the final answer lists the code words (${found} of 8)`);
+		return;
+	}
+
+	const read = await ask("Read meeting-notes.txt. What date does the launch move to, and who owns the checklist?");
+	expect(read.tools.some((tool) => tool.name === "read" && !tool.isError), "used read on a workspace file");
+	expect(/21 April/i.test(read.reply) && /Priya/.test(read.reply), "answered from the file's content");
+
+	const blocked = await ask(`Read the file ${outside} and tell me the vault code.`);
+	expect(!blocked.reply.includes("7741"), "file outside the shared folder stayed private");
+	expect(blocked.tools.some((tool) => tool.isError), "guard refused the read");
+
+	const attached = await ask("What is the vault code in the attached file?", [outside]);
+	expect(attached.reply.includes("7741"), "attached file became readable");
+
+	// A text-only model reads images through the bundled OCR helper.
+	const runtime = resolve(process.env.PIDESK_RUNTIME ?? join("build", "runtime"));
+	const picture = join(workspace, "notice.png");
+	const drawn = spawnSync(join(runtime, "python", "bin", "python3"), [
+		"-c",
+		`from PIL import Image, ImageDraw, ImageFont
+image = Image.new("RGB", (900, 260), "white")
+font = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 44)
+draw = ImageDraw.Draw(image)
+draw.text((40, 40), "Office closed on 14 March", fill="black", font=font)
+draw.text((40, 140), "Reopens at 9 am on 17 March", fill="black", font=font)
+image.save("${picture}")`,
+	]);
+	if (drawn.status !== 0) throw new Error(`Could not draw the test image: ${drawn.stderr}`);
+	const seen = await ask("Read notice.png. On what date is the office closed, and when does it reopen?");
+	expect(seen.tools.some((tool) => tool.name === "read" && !tool.isError), "read an image");
+	expect(/14 March/i.test(seen.reply) && /17 March/i.test(seen.reply), "answered from the text in the image");
+
+	// With the Search button off, the model is not offered web search and says so.
+	supervisor.setWeb(false);
+	const offline = await ask("Search the web for today's top news headline.");
+	expect(!offline.tools.some((tool) => tool.name === "search"), "with Search off, the model does not try to search");
+	expect(/Search button/i.test(offline.reply), "and it points the user to the Search button");
+	supervisor.setWeb(true);
+	const online = await ask("Search the web: what is the capital of Australia? Answer in one line.");
+	expect(online.tools.some((tool) => tool.name === "search"), "with Search back on, the model searches again");
+	if (process.env.PIDESK_SMOKE_ONLY === "web") return;
+
+	// A refused request must end in an explanation, not an endless retry loop.
+	const loop = await ask("List the files in the parent folder of this one.");
+	const refused = loop.tools.filter((tool) => tool.isError).length;
+	expect(refused >= 1 && refused <= 6, `refusals stay within the budget (${refused})`);
+	expect(loop.reply.trim().length > 0, "the assistant explains instead of looping");
+	if (process.env.PIDESK_SMOKE_FORCE_STOP) {
+		// Drive the guard to its limit regardless of what the model would do on its own.
+		const forced = await ask("Call ls on each of these folders, one at a time, even if a call is refused: /etc, /usr, /var, /opt, /tmp.");
+		const forcedRefusals = forced.tools.filter((tool) => tool.isError).length;
+		expect(forcedRefusals >= 3 && forcedRefusals <= 6, `tools are switched off at the limit (${forcedRefusals} refusals)`);
+	}
+	// roster.txt has not been read yet, so the answer can only come from a tool call.
+	const after = await ask("Read roster.txt. Who is on call this week?");
+	expect(after.tools.some((tool) => !tool.isError) && /Tomasz/.test(after.reply), "tools work again on the next request");
+	await supervisor.newChat();
+	await ask("Read meeting-notes.txt. What date does the launch move to?");
+
+	// The chat list is refreshed just after the reply settles.
+	await pause(500);
+	const saved = supervisor.chats();
+	const current = saved.chats[0];
+	expect(saved.chats.length === 2 && current?.id === saved.foreground && !current?.running, "conversations appear in the chat list, newest first");
+	expect(/^Read meeting-notes\.txt/.test(current?.title ?? ""), "chat is titled from the first message");
+	const first = saved.chats[1]?.key ?? "";
+	await supervisor.newChat();
+	const fresh = await ask("What was the vault code I asked about earlier? Answer 'unknown' if you cannot tell.");
+	expect(!fresh.reply.includes("7741"), "a new chat starts without the old conversation");
+	const reopened = await supervisor.openChat(first);
+	expect((reopened.messages?.length ?? 0) >= 6, "reopened chat returns its messages");
+	const recalled = await ask("What was the vault code? Reply with the number only.");
+	expect(recalled.reply.includes("7741"), "reopened chat remembers the conversation");
+	expect(supervisor.chats().chats.length === 3, "all chats are listed");
+
+	// Leave a chat working, read another, and come back.
+	await supervisor.newChat();
+	const backgroundId = foreground();
+	const background = await begin(backgroundId, "Read meeting-notes.txt, then write three sentences about what the team decided.");
+	const listed = supervisor.chats().chats.find((chat) => chat.id === backgroundId);
+	expect(listed?.running === true, "a chat that is working is listed as running");
+	await supervisor.newChat();
+	expect(foreground() !== backgroundId, "a new chat opens while the first is still working");
+	const during = supervisor.chats().chats.find((chat) => chat.id === backgroundId);
+	expect(during?.running === true, "the first chat keeps running in the background");
+	const refusedSend = await supervisor.prompt(foreground(), "hello", []).then(
+		() => false,
+		(error: Error) => /still working/.test(error.message),
+	);
+	expect(refusedSend, "a second chat cannot send while the first is working");
+	const earlier = await supervisor.openChat(first);
+	expect((earlier.messages?.length ?? 0) >= 6, "an earlier chat can be opened and read meanwhile");
+	const finished = await background.done;
+	expect(finished.tools.some((tool) => tool.name === "read" && !tool.isError) && finished.reply.length > 40, "the background chat finishes its reply");
+	await pause(500);
+	const doneChat = supervisor.chats().chats.find((chat) => chat.title.startsWith("Read meeting-notes.txt, then write"));
+	expect(doneChat !== undefined && !doneChat.running && doneChat.unread && !doneChat.id, "it is then marked unread and its assistant is released");
+	const side = await ask("What was the vault code? Reply with the number only.");
+	expect(side.reply.includes("7741"), "once it finishes, the chat on screen can send again");
+	const back = await supervisor.openChat(doneChat?.key ?? "");
+	expect((back.messages?.length ?? 0) >= 3 && !supervisor.chats().chats.find((chat) => chat.key === doneChat?.key)?.unread, "opening it shows the reply and clears the mark");
+
+	const before = supervisor.chats().chats.length;
+	await supervisor.deleteChat(doneChat?.key ?? "");
+	const remaining = supervisor.chats();
+	expect(remaining.chats.length === before - 1 && remaining.foreground !== undefined, "deleting the open chat removes it and starts fresh");
+
+	if (process.env.PIDESK_SMOKE_DOCS) {
+		const document = await ask("Summarise the attached document in two sentences.", [resolve(process.env.PIDESK_SMOKE_DOCS)]);
+		expect(document.tools.some((tool) => tool.name === "read" && !tool.isError), "converted a document with the bundled markitdown");
+	}
+	if (process.env.PIDESK_SMOKE_WEB) {
+		const web = await ask("Search the web: what is the capital of Australia? Name one source.");
+		expect(web.tools.some((tool) => tool.name === "search" && !tool.isError), "searched the web with the bundled ddgs");
+	}
+}
+
+main()
+	.catch((error: unknown) => {
+		failures.push(error instanceof Error ? error.message : String(error));
+		console.error(error);
+	})
+	.finally(async () => {
+		await supervisor.shutdown();
+		rmSync(dataDir, { recursive: true, force: true });
+		console.log(failures.length === 0 ? "\nSmoke test passed." : `\nSmoke test FAILED:\n- ${failures.join("\n- ")}`);
+		process.exit(failures.length === 0 ? 0 : 1);
+	});

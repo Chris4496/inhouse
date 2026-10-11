@@ -1,0 +1,125 @@
+/** Types shared by the supervisor, the Electron main process and the renderer. */
+
+export interface WeightFile {
+	repo: string;
+	revision: string;
+	file: string;
+	size: number;
+	sha256: string;
+}
+
+export interface CatalogModel {
+	id: string;
+	name: string;
+	minRamGb: number;
+	contextWindow: number;
+	maxTokens: number;
+	reasoning: boolean;
+	input: Array<"text" | "image">;
+	weights: WeightFile;
+	mmproj?: WeightFile;
+}
+
+export interface ModelSummary {
+	id: string;
+	name: string;
+	downloadBytes: number;
+}
+
+export type Status =
+	| { phase: "checking" }
+	| { phase: "needs-model"; model: ModelSummary; freeDiskBytes: number | null }
+	| { phase: "downloading"; model: ModelSummary; receivedBytes: number; totalBytes: number; bytesPerSecond: number }
+	| { phase: "verifying"; model: ModelSummary }
+	| { phase: "starting"; step: "engine" | "assistant"; model: ModelSummary }
+	| { phase: "ready"; model: ModelSummary }
+	| { phase: "error"; message: string; detail?: string };
+
+export interface Settings {
+	/** Folder the assistant may read and write. */
+	workspace: string;
+	/** Whether web search and reading web pages are allowed. On at every launch; not saved. */
+	web: boolean;
+}
+
+/** A conversation, as shown in the sidebar. */
+export interface ChatSummary {
+	/** Stable identifier for lists: the session file, or the live id until the chat has one. */
+	key: string;
+	/** Set while the chat has a running assistant process; needed to send to it. */
+	id?: string;
+	/** Session file, once the chat has been saved. */
+	path?: string;
+	title: string;
+	/** Folder the chat is held in. */
+	cwd: string;
+	modified: number;
+	/** The assistant is working on a reply right now. */
+	running: boolean;
+	/** A reply arrived while the user was looking at another chat. */
+	unread: boolean;
+}
+
+export interface ChatList {
+	chats: ChatSummary[];
+	/** Live id of the chat on screen. */
+	foreground?: string;
+	/** Folder of the chat on screen. */
+	foregroundCwd: string;
+}
+
+export interface Snapshot {
+	status: Status;
+	settings: Settings;
+	chats: ChatList;
+}
+
+/** A dialog requested by the agent (pi's extension UI protocol). */
+export type DialogRequest =
+	| { id: string; method: "select"; title: string; options: string[] }
+	| { id: string; method: "confirm"; title: string; message: string }
+	| { id: string; method: "input"; title: string; placeholder?: string };
+
+export type DialogResponse = { value: string } | { confirmed: boolean } | { cancelled: true };
+
+/** Raw pi RPC event, forwarded to the renderer unchanged. */
+export interface AgentEvent {
+	type: string;
+	[key: string]: unknown;
+}
+
+/** The API exposed to the renderer by the preload script. */
+export interface DeskApi {
+	getSnapshot(): Promise<Snapshot>;
+	onStatus(listener: (status: Status) => void): () => void;
+	onSettings(listener: (settings: Settings) => void): () => void;
+	/** Events from every running chat, tagged with the chat's live id. */
+	onAgentEvent(listener: (chatId: string, event: AgentEvent) => void): () => void;
+	onChats(listener: (chats: ChatList) => void): () => void;
+	downloadModel(): Promise<void>;
+	cancelDownload(): Promise<void>;
+	retry(): Promise<void>;
+
+	/** Puts a fresh chat on screen. Chats that are still working keep running. */
+	newChat(): Promise<void>;
+	/**
+	 * Puts a chat on screen, by its key, and returns its live id. `messages`
+	 * (pi's AgentMessage objects) is set when the chat was loaded from disk, and
+	 * null when it was already live.
+	 */
+	openChat(key: string): Promise<{ id: string; messages: unknown[] | null }>;
+	deleteChat(key: string): Promise<void>;
+	prompt(chatId: string, text: string, files: string[]): Promise<void>;
+	stop(chatId: string): Promise<void>;
+	answerDialog(chatId: string, id: string, response: DialogResponse): Promise<void>;
+
+	pickFiles(): Promise<string[]>;
+	pathForFile(file: File): string;
+	chooseWorkspace(): Promise<void>;
+	/** Switches to a folder used by an earlier chat. */
+	setWorkspace(path: string): Promise<void>;
+	setWeb(enabled: boolean): Promise<void>;
+	openWorkspace(): Promise<void>;
+	openFile(path: string): Promise<void>;
+	copyText(text: string): Promise<void>;
+}

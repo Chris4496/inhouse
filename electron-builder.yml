@@ -1,0 +1,31 @@
+appId: io.github.chris4496.pidesk
+productName: Pi Desk
+directories:
+  output: release
+  buildResources: build-resources
+files:
+  - dist/main.js
+  - dist/preload.js
+  - dist/renderer/**
+  - package.json
+# The runtime holds executables (llama-server, Python, fd, rg) and the agent's
+# TypeScript extensions, so it lives outside the asar archive.
+extraResources:
+  - from: build/runtime
+    to: runtime
+mac:
+  target:
+    - target: dmg
+      arch: arm64
+  category: public.app-category.productivity
+  hardenedRuntime: true
+  entitlements: build-resources/entitlements.mac.plist
+  entitlementsInherit: build-resources/entitlements.mac.plist
+  # Every executable in the runtime needs signing for notarisation.
+  binaries:
+    - Contents/Resources/runtime/llama/llama-server
+    - Contents/Resources/runtime/bin/fd
+    - Contents/Resources/runtime/bin/rg
+    - Contents/Resources/runtime/bin/tesseract
+dmg:
+  title: Pi Desk

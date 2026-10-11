@@ -1,0 +1,107 @@
+# Pi Desk
+
+A desktop assistant for everyday office work that runs a small language model on your own computer. One install, no accounts, no API keys, no terminal.
+
+It reads documents (PDF, Word, Excel, PowerPoint), compares files, searches the web, and saves what it writes into a folder you choose.
+
+Pi Desk is a shell around [pi-slm](https://github.com/Chris4496/pi-slm), a fork of the pi agent harness tuned for small models. Everything pi needs ships inside the app.
+
+Status: early. macOS on Apple Silicon only.
+
+## How it works
+
+```
+Pi Desk.app
+├─ Window (React)                 chat list, message box, folder picker, questions
+├─ Main process (Electron)        owns the lifecycle below
+│   ├─ Supervisor                 src/core/supervisor.ts
+│   ├─ llama-server               loopback only, random port and key
+│   └─ pi agents, RPC mode        one per live chat, on Electron's own Node
+│        └─ extensions            guard, local-model, ask, enhanced-read, web-search
+└─ Resources/runtime              built by `npm run bundle`
+    ├─ agent/                     pi-slm at a pinned commit + extensions
+    ├─ llama/                     pinned llama.cpp release
+    ├─ python/                    standalone CPython with markitdown and ddgs
+    └─ bin/                       fd, rg, OCR helper
+```
+
+The model weights are not in the installer. On first run the app picks a model for the machine's memory (`models.catalog.json`), downloads it from Hugging Face with resume, and checks it against a pinned SHA-256.
+
+| Memory | Model | Download |
+| --- | --- | --- |
+| 8 GB | Ling 3.0 Tiny, Q3_K_S | 3.3 GB |
+| 16 GB | Ling 3.0 Tiny, Q4_K_M | 4.5 GB |
+| 24 GB or more | Ornith 1.5 9B, Q4_K_M, with vision | 6.2 GB |
+
+Only the 16 GB tier has been run so far.
+
+## Chats and folders
+
+Every conversation is a pi session file in the app's data directory. The sidebar lists them by day, titled from the first message; hovering a chat shows a button that moves it to the Trash. The sidebar can be hidden with the button at its top.
+
+Each chat on screen has its own pi process. Leaving a chat while it is still replying keeps that process running in the background: the sidebar shows a spinner next to it, then a dot once the reply is in. Only one chat may be replying at a time, because they share one model server; other chats can be read meanwhile, and sending is blocked until the reply finishes or is stopped. Processes for chats that are neither on screen nor replying are stopped.
+
+The folder button under the message box picks the folder for new chats. A chat keeps the folder it was started in, and files attached in a chat become readable again when it is reopened.
+
+## When a chat fills the model's memory
+
+pi compacts a conversation only between replies, so one reply with many tool steps can fill the context window partway through and stop with "length". The app handles that itself: when a reply is cut for length, it waits for pi's compaction, then asks the model to continue and repeats the user's request, up to three times. `PIDESK_CONTEXT=16384 PIDESK_SMOKE_ONLY=context npm run smoke` reproduces it with a small window.
+
+## Reading images
+
+The catalog's smaller models cannot see images, so the read tool turns them into text first. pi-slm's read tool runs a `tesseract` command for that; the app ships its own program under that name (`native/ocr.swift`), which uses the Vision framework built into macOS. It recognises text on the device, detects the language, and turns sideways photos upright before reading. Scanned PDFs without a text layer are not covered: only image files go through it.
+
+## What the assistant can touch
+
+pi has no permission system, so `agent/extensions/guard.ts` is the boundary:
+
+- Tools are limited to `read`, `grep`, `find`, `ls`, `write`, `search` and `ask`. There is no shell.
+- File tools work only inside the shared folder (default `~/Documents/Pi Desk`) and on files the user attached.
+- Replacing an existing file asks the user first.
+- Web access is the Search button in the message box. It is on at every launch; switching it off lasts until the app is quit. Addresses on the computer or the local network are refused.
+- Each request has a budget. After three refused tool calls the tools are switched off and the model must answer in words; after six the reply is stopped. The same call is refused the third time, and a request may make 25 tool calls.
+- Folder listings and file searches are capped at 100 entries.
+- pi reads its settings from the app's own data directory and never loads `~/.pi`, project `.pi` folders, `AGENTS.md`, skills or cloud provider keys.
+
+Known gaps: a public web address that redirects to a local one is not caught, and `search` fetches the result pages it finds without going through the guard.
+
+## Interface code
+
+The window is React with Tailwind CSS (v4). Components carry utility classes; `src/renderer/ui.ts` holds the shared class sets for buttons, cards and chips, and `src/renderer/styles.css` holds the colour tokens for light and dark plus the styles for rendered Markdown. `npm run build` compiles the stylesheet with the Tailwind CLI. Tests find elements by `data-testid`, not by class.
+
+## Develop
+
+Requirements: Node 22.19+, `git`, `uv`, the Xcode command line tools (for `swiftc`), and pi-slm checked out next to this repository (or `PI_SLM_REPO` pointing at it).
+
+```bash
+npm install
+npm run bundle     # builds build/runtime; needs network; about 560 MB
+npm start          # run the app
+```
+
+`npm run bundle` builds pi from a clean clone of pi-slm at `PI_SLM_REF` (default `HEAD`), so uncommitted changes there are not picked up and the pi-slm working tree is never touched. Rebuild parts with `--only agent,extensions,llama,python,bin`.
+
+| Command | What it does |
+| --- | --- |
+| `npm run check` | Type-check |
+| `npm run test:guard` | Deterministic tests of the access guard and its limits; no model involved |
+| `npm run smoke` | Headless test of model, agent, tools, guard and chat switching. Add `PIDESK_SMOKE_WEB=1` or `PIDESK_SMOKE_DOCS=<file>` for more |
+| `npm run smoke:ui` | Drives the real window and saves screenshots to `build/smoke` |
+| `npm run pack` | Unpacked app in `release/mac-arm64` |
+| `npm run dist` | DMG in `release/` |
+
+Useful environment variables: `PIDESK_DATA_DIR` and `PIDESK_WORKSPACE` (keep test runs away from real data), `PIDESK_MODEL` (force a catalog model), `PIDESK_THEME` (`light` or `dark`).
+
+If a model is already in the Hugging Face cache (`~/.cache/huggingface/hub`), the app uses it instead of downloading.
+
+User data lives in `~/Library/Application Support/Pi Desk`: `models/`, `sessions/`, `logs/`, `settings.json`.
+
+## Not done yet
+
+- **Signing and notarisation.** The build is unsigned, so it runs on the machine that built it but Gatekeeper blocks it elsewhere. `electron-builder.yml` has hardened runtime and entitlements ready; they are untested because that needs an Apple Developer ID.
+- **Auto-update**, an app icon, Intel Macs, Windows and Linux.
+- **pi-slm's harness plan** (task state, bounded retries, artifact store). The app only applies the general profile through pi's existing flags.
+
+## Licences
+
+MIT for this repository. The runtime bundles pi (MIT), llama.cpp (MIT), CPython (PSF), markitdown (MIT), ddgs (MIT), fd (MIT/Apache-2.0) and ripgrep (MIT/Unlicense). The catalog models are published under MIT on Hugging Face; confirm that before distributing.

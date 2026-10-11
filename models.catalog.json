@@ -1,0 +1,59 @@
+{
+	"models": [
+		{
+			"id": "ling-3.0-tiny-q3",
+			"name": "Ling 3.0 Tiny (compact)",
+			"minRamGb": 8,
+			"contextWindow": 16384,
+			"maxTokens": 4096,
+			"reasoning": false,
+			"input": ["text"],
+			"weights": {
+				"repo": "bloomer010/Ling-3.0-tiny-GGUF",
+				"revision": "9abc60203407b59a4f22eaeeb09b789717643fb0",
+				"file": "Ling-3.0-tiny-Q3_K_S.gguf",
+				"size": 3511515200,
+				"sha256": "5eb62ea8b1807cedb87cae725c6983c53bf3f6047893760042aced70479ec4df"
+			}
+		},
+		{
+			"id": "ling-3.0-tiny-q4",
+			"name": "Ling 3.0 Tiny",
+			"minRamGb": 16,
+			"contextWindow": 65536,
+			"maxTokens": 8192,
+			"reasoning": false,
+			"input": ["text"],
+			"weights": {
+				"repo": "bloomer010/Ling-3.0-tiny-GGUF",
+				"revision": "9abc60203407b59a4f22eaeeb09b789717643fb0",
+				"file": "Ling-3.0-tiny-Q4_K_M.gguf",
+				"size": 4823895104,
+				"sha256": "a21f717779203d86b53996239c4903941858b938c50e85b03e6a981132b5621a"
+			}
+		},
+		{
+			"id": "ornith-1.5-9b-q4",
+			"name": "Ornith 1.5 9B",
+			"minRamGb": 24,
+			"contextWindow": 32768,
+			"maxTokens": 8192,
+			"reasoning": true,
+			"input": ["text", "image"],
+			"weights": {
+				"repo": "ornith-ai/Ornith-1.5-9B-GGUF",
+				"revision": "abdd624b12ebf020b767fff532ff44fe552b28c3",
+				"file": "Ornith-1.5-9B-Q4_K_M.gguf",
+				"size": 5780090816,
+				"sha256": "70c112196e0b7023803c9762752e46d29e612a92c83f995bc3ba1ceb07e8fab6"
+			},
+			"mmproj": {
+				"repo": "ornith-ai/Ornith-1.5-9B-GGUF",
+				"revision": "abdd624b12ebf020b767fff532ff44fe552b28c3",
+				"file": "mmproj-Ornith-1.5-9B-BF16.gguf",
+				"size": 921704672,
+				"sha256": "626f9f90627402a6bf4a999111d0fbd69b5fcca7aa8ba089d69e5f10e8858e1d"
+			}
+		}
+	]
+}

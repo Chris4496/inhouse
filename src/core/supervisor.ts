@@ -1,0 +1,601 @@
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { totalmem } from "node:os";
+import { dirname, join } from "node:path";
+import systemPrompt from "../../agent/SYSTEM.md";
+import { continuePrompt, messageText, splitAttachments, withAttachments } from "../shared/attachments.ts";
+import type { AgentEvent, CatalogModel, ChatList, ChatSummary, DialogResponse, Settings, Status } from "../shared/types.ts";
+import { type Agent, startAgent } from "./agent.ts";
+import { type LlamaServer, llamaBinary, startLlamaServer, stopStaleServer } from "./llama.ts";
+import { downloadWeightFile, findWeightFile, freeDiskBytes, getModel, pickModel, summarize, weightFiles } from "./models.ts";
+import { chatTitle, listChats } from "./sessions.ts";
+
+export interface SupervisorOptions {
+	/** Directory holding agent/, llama/, python/ and bin/. */
+	runtimeDir: string;
+	/** Per-user data: models, sessions, logs, settings. */
+	dataDir: string;
+	/** Used when the user has not chosen a folder yet. */
+	defaultWorkspace: string;
+	node: { command: string; env: Record<string, string> };
+	onStatus(status: Status): void;
+	onSettings(settings: Settings): void;
+	/** An event from one chat's assistant, tagged with the chat's live id. */
+	onAgentEvent(chatId: string, event: AgentEvent): void;
+	onChats(chats: ChatList): void;
+	/** Removes a saved chat's file (the app moves it to the Trash). */
+	removeFile(path: string): Promise<void>;
+}
+
+/** A chat with its own assistant process: the one on screen, plus any still working. */
+interface LiveChat {
+	id: string;
+	agent: Agent;
+	cwd: string;
+	accessFile: string;
+	/** Files the user attached in this chat; readable in addition to its folder. */
+	attached: Set<string>;
+	/** Session file, known once the first message has been sent. */
+	path?: string;
+	title?: string;
+	startedAt: number;
+	/** A message has been sent and its reply is not finished. */
+	busy: boolean;
+	/** The agent has begun working on that message. */
+	replying: boolean;
+	/** The latest reply stopped because the model ran out of room. */
+	cutShort: boolean;
+	/** Times the app has asked the model to carry on during this reply. */
+	continuations: number;
+	/** The user's latest message, repeated to the model when a reply is carried on. */
+	request: string;
+}
+
+/** How often a reply that ran out of room is continued before the user is asked to step in. */
+const MAX_CONTINUATIONS = 3;
+
+/**
+ * Owns the app's lifecycle: find or download the model, run llama-server, and
+ * run pi agents against it.
+ *
+ * Each live chat has its own agent process, so a reply keeps going while the
+ * user reads another chat. They share the one model server, so only one chat
+ * may be working on a reply at a time.
+ */
+export class Supervisor {
+	status: Status = { phase: "checking" };
+	settings: Settings;
+
+	private readonly options: SupervisorOptions;
+	private readonly model: CatalogModel;
+	private readonly modelsDir: string;
+	private readonly accessDir: string;
+	private readonly settingsFile: string;
+	private readonly sessionDir: string;
+	private readonly live = new Map<string, LiveChat>();
+	private readonly unread = new Set<string>();
+	private foreground: string | undefined;
+	private nextChatId = 0;
+	private llama: LlamaServer | undefined;
+	private work: AbortController | undefined;
+	private shuttingDown = false;
+	/** Runs chat switches one after another, so quick clicks cannot interleave. */
+	private queue: Promise<unknown> = Promise.resolve();
+
+	constructor(options: SupervisorOptions) {
+		this.options = options;
+		this.modelsDir = join(options.dataDir, "models");
+		this.accessDir = join(options.dataDir, "access");
+		this.settingsFile = join(options.dataDir, "settings.json");
+		this.sessionDir = join(options.dataDir, "sessions");
+		mkdirSync(join(options.dataDir, "logs"), { recursive: true });
+		rmSync(this.accessDir, { recursive: true, force: true });
+		mkdirSync(this.accessDir, { recursive: true });
+
+		this.settings = { workspace: options.defaultWorkspace, web: true };
+		try {
+			const saved = JSON.parse(readFileSync(this.settingsFile, "utf8")) as Partial<Settings>;
+			if (typeof saved.workspace === "string" && existsSync(saved.workspace)) this.settings.workspace = saved.workspace;
+			// Search is deliberately not restored: it starts on at every launch, and
+			// switching it off lasts until the app is quit.
+		} catch {
+			// First run.
+		}
+
+		// PIDESK_MODEL overrides the automatic choice (for testing other tiers).
+		const override = process.env.PIDESK_MODEL ? getModel(process.env.PIDESK_MODEL) : undefined;
+		const model = override ?? pickModel(totalmem());
+		// PIDESK_CONTEXT shrinks the context window, to test what happens when it fills up.
+		const context = Number(process.env.PIDESK_CONTEXT);
+		this.model = context > 0 ? { ...model, contextWindow: context, maxTokens: Math.min(model.maxTokens, Math.floor(context / 4)) } : model;
+	}
+
+	/** Brings the app to "ready", or to "needs-model" if the weights are missing. */
+	async start(): Promise<void> {
+		this.setStatus({ phase: "checking" });
+		if (!existsSync(llamaBinary(this.options.runtimeDir))) {
+			this.setStatus({
+				phase: "error",
+				message: "Part of the app is missing.",
+				detail: `No runtime found at ${this.options.runtimeDir}. Run "npm run bundle".`,
+			});
+			return;
+		}
+		const missing = weightFiles(this.model).filter((file) => !findWeightFile(file, this.modelsDir));
+		if (missing.length > 0) {
+			mkdirSync(this.modelsDir, { recursive: true });
+			this.setStatus({
+				phase: "needs-model",
+				model: summarize(this.model),
+				freeDiskBytes: await freeDiskBytes(this.modelsDir),
+			});
+			return;
+		}
+		await this.launch();
+	}
+
+	async downloadModel(): Promise<void> {
+		if (this.status.phase !== "needs-model") return;
+		const model = summarize(this.model);
+		const controller = new AbortController();
+		this.work = controller;
+		const files = weightFiles(this.model);
+		const totalBytes = model.downloadBytes;
+		const received = new Map<string, number>();
+		for (const file of files) received.set(file.file, findWeightFile(file, this.modelsDir) ? file.size : 0);
+
+		let lastEmit = 0;
+		let lastBytes = 0;
+		let bytesPerSecond = 0;
+		const report = (force: boolean): void => {
+			const now = Date.now();
+			if (!force && now - lastEmit < 250) return;
+			const receivedBytes = [...received.values()].reduce((sum, bytes) => sum + bytes, 0);
+			if (lastEmit > 0 && now > lastEmit) {
+				const instant = ((receivedBytes - lastBytes) * 1000) / (now - lastEmit);
+				bytesPerSecond = bytesPerSecond === 0 ? instant : bytesPerSecond * 0.8 + instant * 0.2;
+			}
+			lastEmit = now;
+			lastBytes = receivedBytes;
+			this.setStatus({ phase: "downloading", model, receivedBytes, totalBytes, bytesPerSecond });
+		};
+
+		try {
+			report(true);
+			for (const file of files) {
+				if (findWeightFile(file, this.modelsDir)) continue;
+				await downloadWeightFile(
+					file,
+					this.modelsDir,
+					controller.signal,
+					(bytes) => {
+						received.set(file.file, bytes);
+						report(false);
+					},
+					() => this.setStatus({ phase: "verifying", model }),
+				);
+			}
+		} catch (error) {
+			if (controller.signal.aborted) {
+				// A cancelled download keeps its partial file and resumes next time.
+				await this.start();
+				return;
+			}
+			this.setStatus({
+				phase: "error",
+				message: "The download did not finish.",
+				detail: `${errorText(error)} Your progress is saved; try again to continue.`,
+			});
+			return;
+		} finally {
+			this.work = undefined;
+		}
+		await this.launch();
+	}
+
+	cancelDownload(): void {
+		this.work?.abort();
+	}
+
+	async retry(): Promise<void> {
+		await this.stopProcesses();
+		await this.start();
+	}
+
+	chats(): ChatList {
+		const saved = listChats(this.sessionDir);
+		const savedPaths = new Set(saved.map((chat) => chat.path));
+		const liveByPath = new Map<string, LiveChat>();
+		for (const chat of this.live.values()) if (chat.path) liveByPath.set(chat.path, chat);
+
+		const chats: ChatSummary[] = saved.map((chat) => {
+			const live = liveByPath.get(chat.path);
+			return { ...chat, key: chat.path, id: live?.id, running: live?.busy ?? false, unread: this.unread.has(chat.path) };
+		});
+		// A chat whose first reply is still being written has no file on disk yet.
+		for (const chat of this.live.values()) {
+			if (!chat.title || (chat.path && savedPaths.has(chat.path))) continue;
+			chats.push({
+				key: chat.path ?? chat.id,
+				id: chat.id,
+				path: chat.path,
+				title: chat.title,
+				cwd: chat.cwd,
+				modified: chat.startedAt,
+				running: chat.busy,
+				unread: false,
+			});
+		}
+		chats.sort((a, b) => b.modified - a.modified);
+		const foreground = this.foreground ? this.live.get(this.foreground) : undefined;
+		return { chats, foreground: foreground?.id, foregroundCwd: foreground?.cwd ?? this.settings.workspace };
+	}
+
+	/** Puts a fresh chat on screen. Chats that are still working keep running. */
+	newChat(): Promise<void> {
+		return this.serial(async () => {
+			const current = this.foregroundChat();
+			if (current && !current.title && current.cwd === this.settings.workspace) return;
+			await this.show(await this.createChat(this.settings.workspace));
+		});
+	}
+
+	/**
+	 * Puts a chat on screen and returns its live id. `messages` is set when the
+	 * chat had to be loaded from disk, and null when it was already live (the
+	 * window has been following it).
+	 */
+	openChat(key: string): Promise<{ id: string; messages: unknown[] | null }> {
+		return this.serial(async () => {
+			const live = this.findLive(key);
+			if (live) {
+				await this.show(live);
+				return { id: live.id, messages: null };
+			}
+			const saved = listChats(this.sessionDir).find((chat) => chat.path === key);
+			if (!saved) throw new Error("That chat is no longer available.");
+			if (!isDirectory(saved.cwd)) throw new Error(`The folder for this chat is gone: ${saved.cwd}`);
+
+			const chat = await this.createChat(saved.cwd, saved.path);
+			chat.title = saved.title;
+			const messages = await chat.agent.getMessages();
+			// Files the user attached in this chat stay readable when it is reopened.
+			for (const message of messages as Array<{ role?: string; content?: unknown }>) {
+				if (message.role !== "user") continue;
+				for (const file of splitAttachments(messageText(message.content)).files) chat.attached.add(file);
+			}
+			this.writeAccess(chat);
+			await this.show(chat);
+			return { id: chat.id, messages };
+		});
+	}
+
+	deleteChat(key: string): Promise<void> {
+		return this.serial(async () => {
+			const live = this.findLive(key);
+			const path = live?.path ?? key;
+			if (live) {
+				const wasForeground = live.id === this.foreground;
+				await this.closeChat(live);
+				if (wasForeground) await this.show(await this.createChat(this.settings.workspace));
+			}
+			if (dirname(path) === this.sessionDir && path.endsWith(".jsonl") && existsSync(path)) {
+				await this.options.removeFile(path);
+			}
+			this.unread.delete(path);
+			this.emitChats();
+		});
+	}
+
+	async prompt(chatId: string, text: string, files: string[]): Promise<void> {
+		const chat = this.live.get(chatId);
+		if (!chat) throw new Error("This chat is no longer active. Open it again from the list.");
+		// One reply at a time: the model server answers a single request, and a
+		// second chat would only sit waiting behind the first.
+		if ([...this.live.values()].some((other) => other.busy && other.id !== chatId)) {
+			throw new Error("Another chat is still working. Wait for it to finish, or stop it first.");
+		}
+		for (const file of files) chat.attached.add(file);
+		if (files.length > 0) this.writeAccess(chat);
+		chat.title ??= chatTitle(text, files);
+		chat.busy = true;
+		chat.cutShort = false;
+		chat.continuations = 0;
+		chat.request = text;
+		this.emitChats();
+		try {
+			await chat.agent.prompt(withAttachments(text, files));
+		} catch (error) {
+			chat.busy = false;
+			this.emitChats();
+			throw error;
+		}
+		if (!chat.path) void this.resolvePath(chat);
+	}
+
+	async stopReply(chatId: string): Promise<void> {
+		await this.live.get(chatId)?.agent.abort();
+	}
+
+	answerDialog(chatId: string, id: string, response: DialogResponse): void {
+		this.live.get(chatId)?.agent.answerDialog(id, response);
+	}
+
+	/** Folders the user has worked in, most recent first. */
+	knownWorkspaces(): string[] {
+		return [...new Set([this.settings.workspace, ...listChats(this.sessionDir).map((chat) => chat.cwd)])];
+	}
+
+	setWeb(enabled: boolean): void {
+		this.settings = { ...this.settings, web: enabled };
+		this.saveSettings();
+		for (const chat of this.live.values()) this.writeAccess(chat);
+	}
+
+	/**
+	 * Sets the folder for new chats. A chat keeps the folder it started in, so
+	 * an empty chat on screen is replaced by one in the new folder.
+	 */
+	setWorkspace(workspace: string): Promise<void> {
+		return this.serial(async () => {
+			if (workspace === this.settings.workspace) return;
+			this.settings = { ...this.settings, workspace };
+			this.saveSettings();
+			const current = this.foregroundChat();
+			if (this.status.phase === "ready" && (!current || !current.title)) {
+				await this.show(await this.createChat(workspace));
+			}
+		});
+	}
+
+	/** Whether the renderer may ask the OS to open this path. */
+	canOpen(path: string): boolean {
+		for (const chat of this.live.values()) {
+			if (path === chat.cwd || path.startsWith(`${chat.cwd}/`) || chat.attached.has(path)) return true;
+		}
+		return false;
+	}
+
+	async shutdown(): Promise<void> {
+		this.shuttingDown = true;
+		this.work?.abort();
+		await this.stopProcesses();
+	}
+
+	private async launch(): Promise<void> {
+		const model = summarize(this.model);
+		const controller = new AbortController();
+		this.work = controller;
+		try {
+			this.setStatus({ phase: "starting", step: "engine", model });
+			const pidFile = join(this.options.dataDir, "llama.pid");
+			stopStaleServer(pidFile);
+			const weightsPath = findWeightFile(this.model.weights, this.modelsDir);
+			if (!weightsPath) throw new Error("The model file is missing.");
+			const llama = await startLlamaServer({
+				binary: llamaBinary(this.options.runtimeDir),
+				model: this.model,
+				weightsPath,
+				mmprojPath: this.model.mmproj ? findWeightFile(this.model.mmproj, this.modelsDir) : undefined,
+				logFile: join(this.options.dataDir, "logs", "llama.log"),
+				pidFile,
+				signal: controller.signal,
+			});
+			this.llama = llama;
+			void llama.exited.then(() => {
+				if (this.llama !== llama || this.shuttingDown) return;
+				void this.stopProcesses();
+				this.setStatus({
+					phase: "error",
+					message: "The model engine stopped unexpectedly.",
+					detail: "This can happen when the computer runs low on memory. Close some apps and try again.",
+				});
+			});
+			// The first chat doubles as the check that the assistant itself starts.
+			this.setStatus({ phase: "starting", step: "assistant", model });
+			mkdirSync(this.settings.workspace, { recursive: true });
+			await this.show(await this.createChat(this.settings.workspace));
+			this.setStatus({ phase: "ready", model });
+		} catch (error) {
+			if (this.shuttingDown) return;
+			await this.stopProcesses();
+			this.setStatus({ phase: "error", message: "The assistant could not start.", detail: errorText(error) });
+		} finally {
+			this.work = undefined;
+		}
+	}
+
+	/** Starts an agent for a new chat, or for a saved one when given its session file. */
+	private async createChat(cwd: string, sessionPath?: string): Promise<LiveChat> {
+		const llama = this.llama;
+		if (!llama) throw new Error("The assistant is not ready yet.");
+		const id = `chat-${++this.nextChatId}`;
+		const accessFile = join(this.accessDir, `${id}.json`);
+		const logFile = join(this.options.dataDir, "logs", `agent-${id}.log`);
+		const chat: LiveChat = {
+			id,
+			cwd,
+			accessFile,
+			attached: new Set(),
+			path: sessionPath,
+			startedAt: Date.now(),
+			busy: false,
+			replying: false,
+			cutShort: false,
+			continuations: 0,
+			request: "",
+			agent: undefined as unknown as Agent,
+		};
+		this.writeAccess(chat);
+		chat.agent = startAgent({
+			node: this.options.node,
+			runtimeDir: this.options.runtimeDir,
+			dataDir: this.options.dataDir,
+			workspace: cwd,
+			accessFile,
+			systemPrompt,
+			model: this.model,
+			llama,
+			logFile,
+			onEvent: (event) => {
+				if (!this.live.has(id)) return;
+				if (event.type === "agent_start") chat.replying = true;
+				if (event.type === "message_end") {
+					const message = event.message as { role?: string; stopReason?: string };
+					if (message.role === "assistant") chat.cutShort = message.stopReason === "length";
+				}
+				// Only a settle that follows a start ends the reply.
+				if (event.type === "agent_settled" && chat.replying) {
+					if (chat.cutShort && chat.continuations < MAX_CONTINUATIONS) {
+						// The model ran out of room mid-reply. pi has tidied the
+						// conversation by now, so carry on without bothering the user.
+						chat.cutShort = false;
+						chat.continuations++;
+						void this.continueReply(chat);
+						return;
+					}
+					if (chat.cutShort) this.options.onAgentEvent(id, { type: "desk_cut_short" });
+					this.options.onAgentEvent(id, event);
+					void this.settled(chat);
+					return;
+				}
+				this.options.onAgentEvent(id, event);
+			},
+		});
+		this.live.set(id, chat);
+		void chat.agent.exited.then(() => {
+			if (!this.live.delete(id) || this.shuttingDown) return;
+			// The process died under a chat that was still in use.
+			rmSync(accessFile, { force: true });
+			if (chat.busy) {
+				this.options.onAgentEvent(id, { type: "desk_stopped", detail: tail(logFile) });
+			}
+			if (this.foreground === id) this.foreground = undefined;
+			this.emitChats();
+		});
+
+		try {
+			// The first command returns once pi has loaded its extensions and model.
+			if (sessionPath) await chat.agent.switchSession(sessionPath);
+			else await chat.agent.newSession();
+		} catch (error) {
+			await this.closeChat(chat);
+			throw new Error(`The assistant could not start. ${tail(logFile) || errorText(error)}`);
+		}
+		return chat;
+	}
+
+	/** Makes a chat the one on screen and lets go of idle chats left behind. */
+	private async show(chat: LiveChat): Promise<void> {
+		this.foreground = chat.id;
+		if (chat.path) this.unread.delete(chat.path);
+		this.emitChats();
+		await this.reap();
+	}
+
+	/** Stops the agents of chats that are neither on screen nor working. */
+	private async reap(): Promise<void> {
+		const idle = [...this.live.values()].filter((chat) => !chat.busy && chat.id !== this.foreground);
+		await Promise.all(idle.map((chat) => this.closeChat(chat)));
+	}
+
+	private async closeChat(chat: LiveChat): Promise<void> {
+		this.live.delete(chat.id);
+		if (this.foreground === chat.id) this.foreground = undefined;
+		rmSync(chat.accessFile, { force: true });
+		await chat.agent.stop();
+	}
+
+	private async continueReply(chat: LiveChat): Promise<void> {
+		try {
+			await chat.agent.prompt(continuePrompt(chat.request));
+		} catch {
+			if (!this.live.has(chat.id)) return;
+			this.options.onAgentEvent(chat.id, { type: "desk_cut_short" });
+			this.options.onAgentEvent(chat.id, { type: "agent_settled" });
+			void this.settled(chat);
+		}
+	}
+
+	/** A reply finished: record where the chat is saved and flag it if nobody was watching. */
+	private async settled(chat: LiveChat): Promise<void> {
+		chat.replying = false;
+		await this.resolvePath(chat);
+		chat.busy = false;
+		if (chat.path && chat.id !== this.foreground) this.unread.add(chat.path);
+		this.emitChats();
+		await this.serial(() => this.reap());
+	}
+
+	private async resolvePath(chat: LiveChat): Promise<void> {
+		if (chat.path) return;
+		try {
+			chat.path = await chat.agent.getSessionFile();
+			if (chat.path) this.emitChats();
+		} catch {
+			// The agent went away; the chat list falls back to what is on disk.
+		}
+	}
+
+	private foregroundChat(): LiveChat | undefined {
+		return this.foreground ? this.live.get(this.foreground) : undefined;
+	}
+
+	private findLive(key: string): LiveChat | undefined {
+		return this.live.get(key) ?? [...this.live.values()].find((chat) => chat.path === key);
+	}
+
+	private serial<T>(task: () => Promise<T>): Promise<T> {
+		const result = this.queue.then(task, task);
+		this.queue = result.catch(() => undefined);
+		return result;
+	}
+
+	private emitChats(): void {
+		this.options.onChats(this.chats());
+	}
+
+	private async stopProcesses(): Promise<void> {
+		const chats = [...this.live.values()];
+		const llama = this.llama;
+		this.live.clear();
+		this.foreground = undefined;
+		this.llama = undefined;
+		await Promise.all(chats.map((chat) => chat.agent.stop()));
+		await llama?.stop();
+	}
+
+	private writeAccess(chat: LiveChat): void {
+		const access = { roots: [chat.cwd], files: [...chat.attached], web: this.settings.web };
+		writeFileSync(chat.accessFile, JSON.stringify(access, undefined, "\t"), { mode: 0o600 });
+	}
+
+	private saveSettings(): void {
+		writeFileSync(this.settingsFile, JSON.stringify({ workspace: this.settings.workspace }, undefined, "\t"));
+		this.options.onSettings(this.settings);
+	}
+
+	private setStatus(status: Status): void {
+		this.status = status;
+		this.options.onStatus(status);
+	}
+}
+
+function isDirectory(path: string): boolean {
+	try {
+		return statSync(path).isDirectory();
+	} catch {
+		return false;
+	}
+}
+
+function errorText(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+function tail(file: string): string {
+	try {
+		return readFileSync(file, "utf8").trimEnd().split("\n").slice(-8).join("\n");
+	} catch {
+		return "";
+	}
+}

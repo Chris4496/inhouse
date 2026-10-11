@@ -1,0 +1,520 @@
+import { type DragEvent, type KeyboardEvent, useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import type { ChatList, ChatSummary, DeskApi, DialogResponse, Settings, Status } from "../shared/types.ts";
+import { ArrowUpIcon, ComposeIcon, FolderIcon, GlobeIcon, PlusIcon, ProjectPicker, Sidebar, SidebarIcon, StopIcon } from "./chrome.tsx";
+import { DialogSheet, fileName, Logo, Markdown, MessageMeta, readableText, Setup, Spinner, Thought, ToolRow } from "./components.tsx";
+import { type ChatAction, chatsReducer, initialChat } from "./state.ts";
+import { button, card, chip, cn, ghostButton, iconButton, primaryButton } from "./ui.ts";
+
+declare global {
+	interface Window {
+		desk: DeskApi;
+	}
+}
+
+interface Starter {
+	title: string;
+	/** Number of files to ask for before sending. */
+	files?: number;
+	prompt: string;
+}
+
+const STARTERS: Starter[] = [
+	{
+		title: "Summarise a document",
+		files: 1,
+		prompt: "Summarise the attached document. Give the main points, any decisions, and any actions with owners and dates.",
+	},
+	{
+		title: "Compare two documents",
+		files: 2,
+		prompt: "Compare the attached documents. Show what is the same, what differs and anything that conflicts, in a table.",
+	},
+	{ title: "Research a topic", prompt: "Research this and give me a short briefing with sources: " },
+	{ title: "Draft an email", prompt: "Draft a short, polite email to [who] about [what]. " },
+];
+
+function greeting(): string {
+	const hour = new Date().getHours();
+	if (hour < 5) return "Working late";
+	if (hour < 12) return "Good morning";
+	if (hour < 18) return "Good afternoon";
+	return "Good evening";
+}
+
+function readCollapsed(): boolean {
+	try {
+		return localStorage.getItem("sidebar") === "collapsed";
+	} catch {
+		return false;
+	}
+}
+
+function App() {
+	const [status, setStatus] = useState<Status>({ phase: "checking" });
+	const [settings, setSettings] = useState<Settings>({ workspace: "", web: true });
+	const [chats, setChats] = useState<ChatList>({ chats: [], foregroundCwd: "" });
+	const [conversations, dispatchChats] = useReducer(chatsReducer, {});
+	const [draft, setDraft] = useState("");
+	const [files, setFiles] = useState<string[]>([]);
+	const [dragging, setDragging] = useState(false);
+	const [collapsed, setCollapsed] = useState(readCollapsed);
+	/** Chat the user just clicked, highlighted while its assistant starts. */
+	const [opening, setOpening] = useState<string>();
+	const scroller = useRef<HTMLDivElement>(null);
+	const input = useRef<HTMLTextAreaElement>(null);
+	const pinned = useRef(true);
+
+	useEffect(() => {
+		void window.desk.getSnapshot().then((snapshot) => {
+			setStatus(snapshot.status);
+			setSettings(snapshot.settings);
+			setChats(snapshot.chats);
+		});
+		const unsubscribe = [
+			window.desk.onStatus(setStatus),
+			window.desk.onSettings(setSettings),
+			window.desk.onChats(setChats),
+			window.desk.onAgentEvent((chatId, event) => dispatchChats({ type: "chat", chatId, action: { type: "agent", event, at: Date.now() } })),
+		];
+		return () => unsubscribe.forEach((off) => off());
+	}, []);
+
+	// Scrollbars appear only while something is scrolling: mark the scrolling
+	// element as "on", and as "off" shortly after the last movement.
+	useEffect(() => {
+		const timers = new WeakMap<Element, number>();
+		const onScroll = (event: Event) => {
+			const element = event.target;
+			if (!(element instanceof HTMLElement)) return;
+			element.dataset.scrolling = "on";
+			window.clearTimeout(timers.get(element));
+			timers.set(
+				element,
+				// "off" rather than removing it: the attribute carries the fade-out.
+				window.setTimeout(() => {
+					element.dataset.scrolling = "off";
+				}, 800),
+			);
+		};
+		// Scroll events do not bubble, so listen in the capture phase.
+		document.addEventListener("scroll", onScroll, true);
+		return () => document.removeEventListener("scroll", onScroll, true);
+	}, []);
+
+	const ready = status.phase === "ready";
+	const chatId = chats.foreground;
+	const chat = (chatId && conversations[chatId]) || initialChat;
+	// Only one chat replies at a time; the others can be read meanwhile.
+	const busyElsewhere = chats.chats.some((entry) => entry.running && entry.id !== chatId);
+	const dispatch = useCallback(
+		(action: ChatAction) => {
+			if (chatId) dispatchChats({ type: "chat", chatId, action });
+		},
+		[chatId],
+	);
+
+	// A restarted engine has no live chats.
+	useEffect(() => {
+		if (!ready) dispatchChats({ type: "clear" });
+	}, [ready]);
+
+	// Conversations are kept only for chats that still have an assistant running.
+	useEffect(() => {
+		const ids = chats.chats.flatMap((entry) => (entry.id ? [entry.id] : []));
+		if (chats.foreground) ids.push(chats.foreground);
+		dispatchChats({ type: "keep", ids });
+	}, [chats]);
+
+	// Follow new output unless the user has scrolled up to read.
+	useEffect(() => {
+		const element = scroller.current;
+		if (element && pinned.current) element.scrollTop = element.scrollHeight;
+	}, [chat]);
+
+	// Switching chats lands at the latest message, ready to type.
+	useEffect(() => {
+		pinned.current = true;
+		if (chatId) input.current?.focus();
+	}, [chatId]);
+
+	const empty = chat.items.length === 0;
+	useEffect(() => {
+		const element = input.current;
+		if (!element) return;
+		element.style.height = "auto";
+		element.style.height = `${Math.min(element.scrollHeight, 200)}px`;
+	}, [draft, empty]);
+
+	const toggleSidebar = () => {
+		setCollapsed((value) => {
+			try {
+				localStorage.setItem("sidebar", value ? "open" : "collapsed");
+			} catch {
+				// Remembering the choice is optional.
+			}
+			return !value;
+		});
+	};
+
+	const send = useCallback(
+		async (text: string, attached: string[]) => {
+			const message = text.trim();
+			if (!message || chat.busy || busyElsewhere || !ready || !chatId) return;
+			pinned.current = true;
+			dispatch({ type: "user", text: message, files: attached, at: Date.now() });
+			setDraft("");
+			setFiles([]);
+			try {
+				await window.desk.prompt(chatId, message, attached);
+			} catch (error) {
+				dispatch({ type: "failed", text: error instanceof Error ? error.message : "The message could not be sent." });
+			}
+		},
+		[chat.busy, busyElsewhere, ready, chatId, dispatch],
+	);
+
+	const addFiles = (paths: string[]) => setFiles((current) => [...new Set([...current, ...paths.filter(Boolean)])]);
+
+	const runStarter = async (starter: Starter) => {
+		if (!starter.files) {
+			setDraft(starter.prompt);
+			input.current?.focus();
+			return;
+		}
+		const picked = await window.desk.pickFiles();
+		if (picked.length === 0) return;
+		if (picked.length < starter.files) {
+			// Not enough files yet: keep them and let the user add the rest.
+			addFiles(picked);
+			setDraft(starter.prompt);
+			input.current?.focus();
+			return;
+		}
+		await send(starter.prompt, picked);
+	};
+
+	const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+		if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+			event.preventDefault();
+			void send(draft, files);
+		}
+	};
+
+	const onDrop = (event: DragEvent) => {
+		event.preventDefault();
+		setDragging(false);
+		addFiles([...event.dataTransfer.files].map((file) => window.desk.pathForFile(file)));
+	};
+
+	const answerDialog = (response: DialogResponse) => {
+		if (!chat.dialog || !chatId) return;
+		void window.desk.answerDialog(chatId, chat.dialog.id, response);
+		dispatch({ type: "dialog-answered" });
+	};
+
+	// A reply in progress keeps going in the background when the user moves to another chat.
+	const newChat = async () => {
+		setFiles([]);
+		await window.desk.newChat();
+		input.current?.focus();
+	};
+
+	const openChat = async (saved: ChatSummary) => {
+		if (saved.id && saved.id === chatId) return;
+		setOpening(saved.key);
+		try {
+			const opened = await window.desk.openChat(saved.key);
+			if (opened.messages) dispatchChats({ type: "chat", chatId: opened.id, action: { type: "load", messages: opened.messages } });
+		} catch (error) {
+			dispatch({ type: "failed", text: error instanceof Error ? error.message : "That chat could not be opened." });
+		} finally {
+			setOpening(undefined);
+		}
+	};
+
+	const deleteChat = (saved: ChatSummary) => void window.desk.deleteChat(saved.key);
+
+	const activeKey = opening ?? chats.chats.find((entry) => entry.id === chatId)?.key;
+	const workspace = chats.foregroundCwd;
+	const visible = chat.items.filter((item) => item.kind !== "assistant" || readableText(item.text) || item.thought || !item.done);
+	// Only the closing text of each reply gets a time and a copy button, not the
+	// remarks the model makes between steps. A reply still being written has none yet.
+	const finalReplies = new Set<string>();
+	let closing: string | undefined;
+	for (const item of chat.items) {
+		if (item.kind === "user") {
+			if (closing) finalReplies.add(closing);
+			closing = undefined;
+		} else if (item.kind === "assistant" && item.done && readableText(item.text)) {
+			closing = item.id;
+		}
+	}
+	if (closing && !chat.busy) finalReplies.add(closing);
+	const last = visible.at(-1);
+	const waiting = chat.busy && !chat.dialog && (!last || last.kind === "user" || (last.kind === "tool" && last.status !== "running"));
+	const recentFolders = [...new Set([settings.workspace, ...chats.chats.map((saved) => saved.cwd)])];
+	const modelName = "model" in status ? status.model.name : "";
+
+	const roundButton = "grid size-8 place-items-center !rounded-full !p-0";
+	const composer = (
+		<div className="w-full">
+			{chat.dialog ? (
+				<DialogSheet dialog={chat.dialog} onAnswer={answerDialog} key={chat.dialog.id} />
+			) : (
+				<div className={cn(card, "px-3.5 pt-3 pb-2.5 focus-within:border-muted")}>
+					{files.length > 0 && (
+						<div className="mb-2 flex flex-wrap gap-1.5">
+							{files.map((file) => (
+								<span className={chip} key={file} title={file}>
+									<span className="truncate">{fileName(file)}</span>
+									<button
+										type="button"
+										className="px-0.5 leading-none text-muted hover:text-fg"
+										aria-label={`Remove ${fileName(file)}`}
+										onClick={() => setFiles((current) => current.filter((entry) => entry !== file))}
+									>
+										×
+									</button>
+								</span>
+							))}
+						</div>
+					)}
+					<textarea
+						ref={input}
+						className="block max-h-[200px] w-full resize-none bg-transparent px-0.5 pt-0.5 text-fg outline-none placeholder:text-muted"
+						data-testid="message-input"
+						rows={empty ? 2 : 1}
+						value={draft}
+						disabled={!ready}
+						placeholder={busyElsewhere ? "Another chat is still working…" : empty ? "Ask anything, or drop a file here" : "Reply…"}
+						onChange={(event) => setDraft(event.target.value)}
+						onKeyDown={onKeyDown}
+					/>
+					<div className="mt-2 flex items-center justify-between">
+						<button
+							type="button"
+							className={cn(ghostButton, roundButton)}
+							aria-label="Attach files"
+							title="Attach files"
+							disabled={!ready}
+							onClick={() => void window.desk.pickFiles().then(addFiles)}
+						>
+							<PlusIcon />
+						</button>
+						<div className="flex items-center gap-1.5">
+							{/* Web access: when on, the assistant may search the web and open pages. */}
+							<button
+								type="button"
+								className={cn(
+									"flex h-8 items-center gap-1.5 rounded-full px-3 text-[0.87rem] disabled:opacity-40",
+									settings.web ? "bg-accent/15 text-accent hover:bg-accent/25" : "text-muted hover:bg-hover hover:text-fg",
+								)}
+								data-testid="search-toggle"
+								aria-pressed={settings.web}
+								disabled={!ready}
+								title={settings.web ? "Web search is on. Click to keep everything on this Mac." : "Web search is off; nothing leaves this Mac. Click to turn it on."}
+								onClick={() => void window.desk.setWeb(!settings.web)}
+							>
+								<GlobeIcon />
+								Search
+							</button>
+							{chat.busy ? (
+								<button
+									type="button"
+									className={cn(button, roundButton)}
+									data-testid="stop"
+									aria-label="Stop"
+									title="Stop"
+									onClick={() => chatId && void window.desk.stop(chatId)}
+								>
+									<StopIcon />
+								</button>
+							) : (
+								<button
+									type="button"
+									className={cn(primaryButton, roundButton)}
+									data-testid="send"
+									aria-label="Send"
+									title={busyElsewhere ? "Another chat is still working" : "Send"}
+									disabled={!draft.trim() || !ready || busyElsewhere}
+									onClick={() => void send(draft, files)}
+								>
+									<ArrowUpIcon />
+								</button>
+							)}
+						</div>
+					</div>
+				</div>
+			)}
+			<div className="flex items-center justify-between gap-2 px-1.5 pt-1.5 text-[0.87rem] text-muted">
+				{empty ? (
+					<ProjectPicker workspace={workspace} recent={recentFolders} disabled={!ready} />
+				) : (
+					<button
+						type="button"
+						className={cn(ghostButton, "flex max-w-[260px] items-center gap-1.5")}
+						title={`Show ${workspace} in Finder`}
+						onClick={() => void window.desk.openWorkspace()}
+					>
+						<FolderIcon />
+						<span className="truncate">{fileName(workspace)}</span>
+					</button>
+				)}
+				<span className="truncate px-2" title="This model runs on your Mac">
+					{modelName}
+				</span>
+			</div>
+		</div>
+	);
+
+	return (
+		<div
+			className="flex h-full"
+			onDragOver={(event) => {
+				if (!ready || !event.dataTransfer.types.includes("Files")) return;
+				event.preventDefault();
+				setDragging(true);
+			}}
+			onDragLeave={(event) => {
+				if (event.currentTarget === event.target) setDragging(false);
+			}}
+			onDrop={onDrop}
+		>
+			{/* The sidebar slides shut: its wrapper narrows to nothing while the sidebar keeps its width. */}
+			<div
+				className={cn("flex shrink-0 overflow-hidden transition-[width] duration-200 ease-out", collapsed ? "w-0" : "w-[264px]")}
+				data-testid="sidebar-wrap"
+				data-collapsed={collapsed}
+				inert={collapsed}
+			>
+				<Sidebar
+					chats={chats.chats}
+					activeKey={activeKey}
+					enabled={ready}
+					onToggle={toggleSidebar}
+					onNew={() => void newChat()}
+					onOpen={(saved) => void openChat(saved)}
+					onDelete={deleteChat}
+				/>
+			</div>
+
+			<main className="relative flex min-w-0 flex-1 flex-col">
+				{/* With the sidebar hidden, its two buttons move up next to the window buttons. */}
+				<div className={cn("drag shrink-0 transition-[height] duration-200 ease-out", collapsed ? "h-12" : "h-7")}>
+					{collapsed && (
+						<div className="flex h-full animate-[fade-in_0.25s_ease-out] items-center gap-1 pl-[84px]">
+							<button type="button" className={cn(iconButton, "no-drag")} title="Show sidebar" aria-label="Show sidebar" onClick={toggleSidebar}>
+								<SidebarIcon />
+							</button>
+							<button type="button" className={cn(iconButton, "no-drag")} title="New chat" aria-label="New chat" disabled={!ready} onClick={() => void newChat()}>
+								<ComposeIcon />
+							</button>
+						</div>
+					)}
+				</div>
+				{!ready ? (
+					<Setup status={status as Exclude<Status, { phase: "ready" }>} />
+				) : empty ? (
+					// Auto margins above the greeting and the footnote centre the group between them.
+					<div className="flex flex-1 flex-col items-center overflow-y-auto px-6 py-4">
+						<h1 className="mt-auto mb-6 w-full max-w-[680px] text-center font-serif text-[2.1rem] leading-tight tracking-tight" data-testid="greeting">
+							<Logo className="mr-[0.35em]" />
+							{greeting()}
+						</h1>
+						<div className="w-full max-w-[680px]">{composer}</div>
+						<div className="mt-6 flex w-full max-w-[680px] flex-wrap justify-center gap-2">
+							{STARTERS.map((starter) => (
+								<button
+									type="button"
+									key={starter.title}
+									className="rounded-full border border-line px-3.5 py-1 text-[0.88rem] text-muted hover:bg-hover hover:text-fg disabled:opacity-40"
+									disabled={!ready || busyElsewhere}
+									onClick={() => void runStarter(starter)}
+								>
+									{starter.title}
+								</button>
+							))}
+						</div>
+						<p className="mt-auto w-full pt-6 text-center text-[0.78rem] text-muted">Runs on this Mac. Answers can be wrong, so check what matters.</p>
+					</div>
+				) : (
+					<>
+						<div className="relative min-h-0 flex-1">
+						<div
+							className="h-full overflow-y-auto px-6 py-2"
+							ref={scroller}
+							onScroll={(event) => {
+								const element = event.currentTarget;
+								pinned.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+							}}
+						>
+							<div className="mx-auto flex max-w-[720px] flex-col gap-3 pb-8" data-testid="thread">
+								{visible.map((item) => {
+									if (item.kind === "user") {
+										return (
+											<div className="flex max-w-[85%] flex-col gap-1 self-end" data-testid="user-message" key={item.id}>
+												<div className="rounded-[14px] bg-bubble px-3.5 py-2">
+													{item.files.length > 0 && (
+														<div className="mb-1.5 flex flex-wrap gap-1.5">
+															{item.files.map((file) => (
+																<span className={cn(chip, "!bg-surface")} key={file} title={file}>
+																	<span className="truncate">{fileName(file)}</span>
+																</span>
+															))}
+														</div>
+													)}
+													<p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{item.text}</p>
+												</div>
+												<MessageMeta time={item.time} text={item.text} align="end" />
+											</div>
+										);
+									}
+									if (item.kind === "assistant") {
+										return (
+											<div className="flex max-w-full min-w-0 flex-col gap-2" data-testid="assistant-message" key={item.id}>
+												{(item.thinking || item.thought) && <Thought text={item.thought} active={item.thinking} ms={item.thoughtMs} />}
+												{readableText(item.text) ? (
+													<Markdown text={item.text} />
+												) : (
+													!item.done && !item.thinking && <p className="text-muted">Writing…</p>
+												)}
+												{finalReplies.has(item.id) && <MessageMeta time={item.time} text={readableText(item.text)} align="start" />}
+											</div>
+										);
+									}
+									if (item.kind === "tool") return <ToolRow item={item} workspace={workspace} key={item.id} />;
+									return (
+										<p className={cn("text-[0.9rem]", item.tone === "error" ? "text-danger" : "text-muted")} key={item.id}>
+											{item.text}
+										</p>
+									);
+								})}
+								{(waiting || chat.activity) && (
+									<p className="text-muted">
+										<Spinner /> {chat.activity ?? "Working…"}
+									</p>
+								)}
+							</div>
+						</div>
+							{/* Text fades out as it nears the message box, instead of being cut off by it. */}
+							<div className="pointer-events-none absolute right-2.5 bottom-0 left-0 h-5 bg-linear-to-t from-bg/80 to-transparent" data-testid="fade" />
+						</div>
+						<footer className="shrink-0 px-6 pb-3">
+							<div className="mx-auto max-w-[720px]">{composer}</div>
+						</footer>
+					</>
+				)}
+			</main>
+
+			{dragging && (
+				<div className="pointer-events-none fixed inset-0 grid place-items-center border-2 border-dashed border-accent bg-bg/90 font-semibold text-accent">
+					<p>Drop files to attach them</p>
+				</div>
+			)}
+		</div>
+	);
+}
+
+const container = document.getElementById("root");
+if (container) createRoot(container).render(<App />);

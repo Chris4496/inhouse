@@ -1,0 +1,244 @@
+/*
+ * Tailwind CSS. Components are styled with utility classes in the .tsx files;
+ * this file only holds the colour tokens, a few base rules, and the styles for
+ * rendered Markdown (which arrives as HTML and cannot carry classes).
+ */
+@import "tailwindcss" source(none);
+@source "./";
+
+:root {
+	color-scheme: light dark;
+	--bg: #faf9f6;
+	--sidebar: #f3f1ec;
+	--surface: #ffffff;
+	--hover: #e9e6df;
+	--sunken: #f0eee9;
+	--text: #1f1e1c;
+	--muted: #77736b;
+	--border: #dedad2;
+	--accent: #1f6f5c;
+	--strong: #1f1e1c;
+	--strong-text: #faf9f6;
+	--bubble: #edeae3;
+	--danger: #b3261e;
+	--shadow: 0 1px 2px rgb(0 0 0 / 5%), 0 8px 24px rgb(0 0 0 / 6%);
+}
+
+@media (prefers-color-scheme: dark) {
+	:root {
+		--bg: #141413;
+		--sidebar: #191918;
+		--surface: #1f1f1e;
+		--hover: #2a2a28;
+		--sunken: #262624;
+		--text: #e8e6e1;
+		--muted: #8f8c85;
+		--border: #353532;
+		--accent: #62c2a8;
+		--strong: #e8e6e1;
+		--strong-text: #141413;
+		--bubble: #262624;
+		--danger: #f2857d;
+		--shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 8px 24px rgb(0 0 0 / 25%);
+	}
+}
+
+/* Exposes the tokens as utilities: bg-surface, text-muted, border-line, shadow-card, … */
+@theme inline {
+	--color-bg: var(--bg);
+	--color-sidebar: var(--sidebar);
+	--color-surface: var(--surface);
+	--color-hover: var(--hover);
+	--color-sunken: var(--sunken);
+	--color-fg: var(--text);
+	--color-muted: var(--muted);
+	--color-line: var(--border);
+	--color-accent: var(--accent);
+	--color-strong: var(--strong);
+	--color-strong-fg: var(--strong-text);
+	--color-bubble: var(--bubble);
+	--color-danger: var(--danger);
+	--shadow-card: var(--shadow);
+	--font-serif: ui-serif, "New York", "Iowan Old Style", Georgia, serif;
+}
+
+/* Registered as a colour so that it can be transitioned (see the scrollbar rules). */
+@property --scroll-thumb {
+	syntax: "<color>";
+	inherits: true;
+	initial-value: transparent;
+}
+
+@keyframes fade-in {
+	from {
+		opacity: 0;
+	}
+}
+
+/* Window dragging on macOS. */
+@utility drag {
+	-webkit-app-region: drag;
+}
+
+@utility no-drag {
+	-webkit-app-region: no-drag;
+}
+
+@layer base {
+	html {
+		font-size: 15px;
+	}
+
+	html,
+	body,
+	#root {
+		height: 100%;
+	}
+
+	body {
+		background: var(--bg);
+		color: var(--text);
+		line-height: 1.55;
+		overflow: hidden;
+		-webkit-font-smoothing: antialiased;
+	}
+
+	button:not(:disabled) {
+		cursor: pointer;
+	}
+
+	:focus-visible {
+		outline: 2px solid var(--accent);
+		outline-offset: 2px;
+	}
+
+	/*
+	 * Scrollbars: a slim rounded thumb with no track, shown only while the
+	 * area is being scrolled. app.tsx sets data-scrolling="on" during a scroll
+	 * and "off" shortly after. A scrollbar cannot be transitioned directly, so
+	 * the colour lives in --scroll-thumb on the scrolling element, which can,
+	 * and the thumb reads it: it fades in quickly and out slowly.
+	 */
+	* {
+		--scroll-thumb: transparent;
+	}
+
+	[data-scrolling] {
+		transition: --scroll-thumb 0.6s ease-out;
+	}
+
+	[data-scrolling="on"] {
+		--scroll-thumb: color-mix(in srgb, var(--muted) 45%, transparent);
+		transition-duration: 0.15s;
+	}
+
+	*::-webkit-scrollbar {
+		width: 10px;
+		height: 10px;
+	}
+
+	*::-webkit-scrollbar-track,
+	*::-webkit-scrollbar-corner {
+		background: transparent;
+	}
+
+	*::-webkit-scrollbar-thumb {
+		background-color: var(--scroll-thumb);
+		background-clip: content-box;
+		border: 3px solid transparent;
+		border-radius: 999px;
+	}
+
+	*::-webkit-scrollbar-thumb:hover {
+		background-color: color-mix(in srgb, var(--muted) 75%, transparent);
+	}
+}
+
+@layer components {
+	.markdown {
+		overflow-wrap: anywhere;
+	}
+
+	.markdown > :first-child {
+		margin-top: 0;
+	}
+
+	.markdown > :last-child {
+		margin-bottom: 0;
+	}
+
+	.markdown :is(p, ul, ol, table, pre, blockquote) {
+		margin: 0 0 0.75em;
+	}
+
+	.markdown :is(h1, h2, h3, h4) {
+		font-size: 1.05rem;
+		font-weight: 650;
+		margin: 1.1em 0 0.4em;
+	}
+
+	.markdown ul {
+		list-style: disc;
+		padding-left: 1.4em;
+	}
+
+	.markdown ol {
+		list-style: decimal;
+		padding-left: 1.4em;
+	}
+
+	.markdown a {
+		color: var(--accent);
+		text-decoration: underline;
+	}
+
+	.markdown code {
+		font: 0.88em ui-monospace, SFMono-Regular, Menlo, monospace;
+		background: var(--sunken);
+		border-radius: 4px;
+		padding: 0.1em 0.3em;
+	}
+
+	.markdown pre {
+		background: var(--sunken);
+		border-radius: 8px;
+		padding: 10px 12px;
+		overflow-x: auto;
+	}
+
+	.markdown pre code {
+		background: none;
+		padding: 0;
+	}
+
+	.markdown table {
+		display: block;
+		max-width: 100%;
+		overflow-x: auto;
+		border-collapse: collapse;
+		font-size: 0.93rem;
+	}
+
+	.markdown :is(th, td) {
+		border: 1px solid var(--border);
+		padding: 5px 10px;
+		text-align: left;
+		vertical-align: top;
+	}
+
+	.markdown th {
+		background: var(--sunken);
+		font-weight: 600;
+	}
+
+	.markdown blockquote {
+		border-left: 3px solid var(--border);
+		padding-left: 12px;
+		color: var(--muted);
+	}
+
+	.markdown hr {
+		border-color: var(--border);
+		margin: 1em 0;
+	}
+}

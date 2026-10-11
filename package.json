@@ -1,0 +1,39 @@
+{
+	"name": "pi-desk",
+	"productName": "Pi Desk",
+	"version": "0.1.0",
+	"description": "A one-install desktop assistant that runs a small language model on your own computer.",
+	"private": true,
+	"license": "MIT",
+	"author": "Chris Kwok",
+	"main": "dist/main.js",
+	"scripts": {
+		"bundle": "node scripts/bundle-runtime.mjs",
+		"build": "node scripts/build.mjs",
+		"check": "tsc --noEmit",
+		"test:guard": "node scripts/test-guard.mjs",
+		"start": "npm run build && electron .",
+		"smoke": "npm run build && node dist/smoke.js",
+		"smoke:ui": "npm run build && PIDESK_SMOKE=1 electron .",
+		"pack": "npm run build && electron-builder --dir",
+		"dist": "npm run build && electron-builder"
+	},
+	"devDependencies": {
+		"@tailwindcss/cli": "4.3.3",
+		"@types/node": "24.19.2",
+		"@types/react": "19.3.0",
+		"@types/react-dom": "19.3.0",
+		"dompurify": "3.4.16",
+		"electron": "44.7.0",
+		"electron-builder": "26.15.3",
+		"esbuild": "0.28.2",
+		"marked": "18.1.0",
+		"react": "19.3.0",
+		"react-dom": "19.3.0",
+		"tailwindcss": "4.3.3",
+		"typescript": "7.0.2"
+	},
+	"engines": {
+		"node": ">=22.19.0"
+	}
+}
