@@ -8,6 +8,7 @@ import { type Agent, startAgent } from "./agent.ts";
 import { type LlamaServer, llamaBinary, startLlamaServer, stopStaleServer } from "./llama.ts";
 import { downloadWeightFile, findWeightFile, freeDiskBytes, getModel, pickModel, summarize, weightFiles } from "./models.ts";
 import { chatTitle, listChats } from "./sessions.ts";
+import { generateTitle, TitleStore } from "./titles.ts";
 
 export interface SupervisorOptions {
 	/** Directory holding agent/, llama/, python/ and bin/. */
@@ -48,6 +49,12 @@ interface LiveChat {
 	continuations: number;
 	/** The user's latest message, repeated to the model when a reply is carried on. */
 	request: string;
+	/** Text of the latest reply. */
+	reply: string;
+	/** The first message of a chat begun in this run, and its reply once in; the model titles the chat from them. */
+	opening?: { request: string; reply?: string };
+	/** The model was asked for a title and gave nothing usable; it is not asked again. */
+	titleTried: boolean;
 }
 
 /** How often a reply that ran out of room is continued before the user is asked to step in. */
@@ -77,6 +84,9 @@ export class Supervisor {
 	private nextChatId = 0;
 	private llama: LlamaServer | undefined;
 	private work: AbortController | undefined;
+	private readonly titles: TitleStore;
+	/** The title request in flight, if any. It gives way to a new message. */
+	private titling: AbortController | undefined;
 	private shuttingDown = false;
 	/** Runs chat switches one after another, so quick clicks cannot interleave. */
 	private queue: Promise<unknown> = Promise.resolve();
@@ -87,6 +97,7 @@ export class Supervisor {
 		this.accessDir = join(options.dataDir, "access");
 		this.settingsFile = join(options.dataDir, "settings.json");
 		this.sessionDir = join(options.dataDir, "sessions");
+		this.titles = new TitleStore(join(options.dataDir, "titles.json"));
 		mkdirSync(join(options.dataDir, "logs"), { recursive: true });
 		rmSync(this.accessDir, { recursive: true, force: true });
 		mkdirSync(this.accessDir, { recursive: true });
@@ -211,7 +222,14 @@ export class Supervisor {
 
 		const chats: ChatSummary[] = saved.map((chat) => {
 			const live = liveByPath.get(chat.path);
-			return { ...chat, key: chat.path, id: live?.id, running: live?.busy ?? false, unread: this.unread.has(chat.path) };
+			return {
+				...chat,
+				title: this.titles.get(chat.path) ?? chat.title,
+				key: chat.path,
+				id: live?.id,
+				running: live?.busy ?? false,
+				unread: this.unread.has(chat.path),
+			};
 		});
 		// A chat whose first reply is still being written has no file on disk yet.
 		for (const chat of this.live.values()) {
@@ -284,6 +302,7 @@ export class Supervisor {
 				await this.options.removeFile(path);
 			}
 			this.unread.delete(path);
+			this.titles.delete(path);
 			this.emitChats();
 		});
 	}
@@ -296,9 +315,13 @@ export class Supervisor {
 		if ([...this.live.values()].some((other) => other.busy && other.id !== chatId)) {
 			throw new Error("Another chat is still working. Wait for it to finish, or stop it first.");
 		}
+		// The model server answers one request at a time; a title can wait, a message should not.
+		this.titling?.abort();
 		for (const file of files) chat.attached.add(file);
 		if (files.length > 0) this.writeAccess(chat);
+		if (!chat.title) chat.opening = { request: text };
 		chat.title ??= chatTitle(text, files);
+		chat.reply = "";
 		chat.busy = true;
 		chat.cutShort = false;
 		chat.continuations = 0;
@@ -377,6 +400,7 @@ export class Supervisor {
 
 	async shutdown(): Promise<void> {
 		this.shuttingDown = true;
+		this.titling?.abort();
 		this.work?.abort();
 		await this.stopProcesses();
 	}
@@ -443,6 +467,8 @@ export class Supervisor {
 			cutShort: false,
 			continuations: 0,
 			request: "",
+			reply: "",
+			titleTried: false,
 			agent: undefined as unknown as Agent,
 		};
 		this.writeAccess(chat);
@@ -460,8 +486,11 @@ export class Supervisor {
 				if (!this.live.has(id)) return;
 				if (event.type === "agent_start") chat.replying = true;
 				if (event.type === "message_end") {
-					const message = event.message as { role?: string; stopReason?: string };
-					if (message.role === "assistant") chat.cutShort = message.stopReason === "length";
+					const message = event.message as { role?: string; stopReason?: string; content?: unknown };
+					if (message.role === "assistant") {
+						chat.cutShort = message.stopReason === "length";
+						chat.reply = messageText(message.content) || chat.reply;
+					}
 				}
 				// Only a settle that follows a start ends the reply.
 				if (event.type === "agent_settled" && chat.replying) {
@@ -543,7 +572,41 @@ export class Supervisor {
 		chat.busy = false;
 		if (chat.path && chat.id !== this.foreground) this.unread.add(chat.path);
 		this.emitChats();
+		// Before the reap: a chat left behind is closed there, but its title can still be written.
+		void this.nameChat(chat);
 		await this.serial(() => this.reap());
+	}
+
+	/**
+	 * Replaces the placeholder title (the first line of the first message) with
+	 * one the model writes from the message and its reply. Done once per chat,
+	 * after a reply, when the model server has nothing else to do.
+	 */
+	private async nameChat(chat: LiveChat): Promise<void> {
+		const { path } = chat;
+		const llama = this.llama;
+		if (!path || !llama || chat.titleTried || this.titles.get(path) || this.titling) return;
+		if ([...this.live.values()].some((other) => other.busy)) return;
+		// A chat reopened from disk is titled from its first line alone: its latest reply may be about anything.
+		if (chat.opening) chat.opening.reply ??= chat.reply;
+		const request = chat.opening?.request.trim() || chat.title || "";
+		if (!request) return;
+
+		const titling = new AbortController();
+		this.titling = titling;
+		try {
+			const title = await generateTitle(llama, this.model.id, request, chat.opening?.reply ?? "", titling.signal);
+			chat.titleTried = true;
+			if (!title || !existsSync(path)) return;
+			this.titles.set(path, title);
+			this.emitChats();
+		} catch {
+			// Interrupted by a new message, or the server is busy or gone. An
+			// interrupted chat is tried again after its next reply.
+			if (!titling.signal.aborted) chat.titleTried = true;
+		} finally {
+			if (this.titling === titling) this.titling = undefined;
+		}
 	}
 
 	private async resolvePath(chat: LiveChat): Promise<void> {

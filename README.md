@@ -37,7 +37,7 @@ Only the 16 GB tier has been run so far.
 
 ## Chats and folders
 
-Every conversation is a pi session file in the app's data directory. The sidebar lists them by day, titled from the first message; hovering a chat shows a button that moves it to the Trash. The sidebar can be hidden with the button at its top.
+Every conversation is a pi session file in the app's data directory. The sidebar lists them by day. A chat is first titled with the opening line of its first message; once the first reply is in, the model is asked for a short title (`src/core/titles.ts`), which replaces it and is kept in `titles.json`. That request goes straight to the model server, outside the chat, and is dropped if the user sends another message meanwhile. In the list, hovering a chat shows a button that moves it to the Trash. The sidebar can be hidden with the button at its top.
 
 Each chat on screen has its own pi process. Leaving a chat while it is still replying keeps that process running in the background: the sidebar shows a spinner next to it, then a dot once the reply is in. Only one chat may be replying at a time, because they share one model server; other chats can be read meanwhile, and sending is blocked until the reply finishes or is stopped. Processes for chats that are neither on screen nor replying are stopped.
 
