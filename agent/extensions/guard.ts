@@ -5,7 +5,8 @@
  * - file tools only touch the shared folder and files the user attached,
  *   unless the user switched on full access; then they reach the rest of the
  *   computer, except for credential stores, app data and system locations
- * - replacing an existing file needs the user's confirmation
+ * - replacing an existing file needs the user's confirmation, and so does
+ *   every delete
  * - web access can be switched off, and never reaches this machine or the LAN
  *
  * It also stops runaway loops. A small model that is refused tends to try the
@@ -16,11 +17,12 @@
  * attaches a file or changes a setting; it is re-read on every tool call.
  */
 
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { isIP } from "node:net";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
+import { canonical, resolveToolPath } from "./paths.ts";
 
 interface Access {
 	roots: string[];
@@ -74,7 +76,7 @@ const SECRET_HOME_PATHS = [
 const LIBRARY_DOCUMENTS = ["Mobile Documents", "CloudStorage"];
 /** Replaces the prompt's "shared folder only" rules while full access is on. */
 const FULL_ACCESS_RULES: Array<[startsWith: string, replacement: string]> = [
-	["- find, grep, ls:", "- find, grep, ls: locate files and text in a folder. Without a path they look in the shared folder."],
+	["- find, grep, ls:", '- find, grep, ls: locate files and text in a folder. Without a path they look in the shared folder. ls lists by name; for the most recent or oldest files, use ls with sort "newest" or "oldest".'],
 	["- write:", "- write: save a new file. Save in the shared folder unless the user names another place. Use it only when the user asks for a file."],
 	[
 		"- The shared folder is your current working directory.",
@@ -91,7 +93,9 @@ interface Refusal {
 	reason: string;
 }
 
-const FILE_TOOLS = new Set(["read", "grep", "find", "ls", "write"]);
+const FILE_TOOLS = new Set(["read", "grep", "find", "ls", "write", "delete"]);
+/** Tools that change what is on disk. Full access holds them to stricter limits than reading. */
+const CHANGING_TOOLS = new Set(["write", "delete"]);
 const ALLOWED_TOOLS = new Set([...FILE_TOOLS, "search", "ask"]);
 
 function loadAccess(): Access {
@@ -109,27 +113,6 @@ function loadAccess(): Access {
 		// Unreadable access file: fail closed.
 		return { roots: [], files: [], web: false, full: false };
 	}
-}
-
-/** Resolves symlinks, including for a path that does not exist yet. */
-function canonical(path: string): string {
-	let current = path;
-	const missing: string[] = [];
-	while (!existsSync(current)) {
-		const parent = dirname(current);
-		if (parent === current) return path;
-		missing.unshift(basename(current));
-		current = parent;
-	}
-	return join(realpathSync(current), ...missing);
-}
-
-function resolveToolPath(raw: string, cwd: string): string {
-	let path = raw.trim();
-	if (path.startsWith("@")) path = path.slice(1);
-	if (path === "~") path = homedir();
-	else if (path.startsWith("~/")) path = join(homedir(), path.slice(2));
-	return canonical(isAbsolute(path) ? resolve(path) : resolve(cwd, path));
 }
 
 function isInside(path: string, root: string): boolean {
@@ -292,11 +275,12 @@ export default function (pi: ExtensionAPI) {
 		const inRoot = roots.some((root) => isInside(path, root));
 		const attached = tool === "read" && access.files.map(canonical).includes(path);
 		if (!inRoot && !attached && access.full) {
-			const why = protectedFromFullAccess(path, tool === "write");
+			const why = protectedFromFullAccess(path, CHANGING_TOOLS.has(tool));
 			if (why) {
+				const action = tool === "write" ? "saved there" : tool === "delete" ? "deleted" : "opened";
 				return {
 					block: true,
-					reason: `"${rawPath}" is protected: ${why}. It cannot be ${tool === "write" ? "saved there" : "opened"}, even with full access. Do not retry; tell the user.`,
+					reason: `"${rawPath}" is protected: ${why}. It cannot be ${action}, even with full access. Do not retry; tell the user.`,
 				};
 			}
 		} else if (!inRoot && !attached) {
@@ -314,6 +298,24 @@ export default function (pi: ExtensionAPI) {
 				{ signal: ctx.signal },
 			);
 			if (!replace) return { block: true, reason: "The user chose not to replace the existing file. Use a new file name." };
+		}
+
+		// Every delete is put to the user. A path with nothing at it goes through; the tool reports that.
+		if (tool === "delete" && existsSync(path)) {
+			const home = canonical(homedir());
+			const folder = statSync(path).isDirectory();
+			// Folders that hold everything else: the shared folder, the home folder and
+			// the folders directly in it, and a whole disk.
+			if (roots.includes(path) || path === home || (folder && dirname(path) === home) || dirname(path) === `${sep}Volumes`) {
+				return { block: true, reason: `"${rawPath}" is a main folder and cannot be deleted. Delete the items inside it one at a time. Do not retry; tell the user.` };
+			}
+			if (!ctx.hasUI) return { block: true, reason: "The user cannot be asked right now, so nothing can be deleted." };
+			const confirmed = await ctx.ui.confirm(
+				`Move ${basename(path)} to the Trash?`,
+				`${folder ? "This folder and everything in it" : "This file"} will be moved from ${dirname(path)} to the Trash.`,
+				{ signal: ctx.signal },
+			);
+			if (!confirmed) return { block: true, reason: "The user chose not to delete it. Leave it where it is and do not ask again." };
 		}
 		return undefined;
 	}

@@ -255,6 +255,7 @@ const TOOL_VERBS: Record<string, [running: string, done: string, failed: string]
 	grep: ["Looking for", "Looked for", "Couldn’t look for"],
 	find: ["Finding", "Found", "Couldn’t find"],
 	ls: ["Listing", "Listed", "Couldn’t list"],
+	delete: ["Deleting", "Moved to the Trash:", "Didn’t delete"],
 	ask: ["Waiting for your answer", "Asked you", "Couldn’t ask you"],
 };
 
@@ -286,6 +287,7 @@ function failureNote(item: ToolItem): string | undefined {
 	if (!note) return undefined;
 	if (note.includes("outside the folder the user shared")) return "That is outside the folder you shared, so the assistant can’t open it.";
 	if (note.includes("Web access is switched off")) return "Web access is off.";
+	if (note.includes("chose not to delete")) return "You chose to keep it.";
 	return note.length > 200 ? `${note.slice(0, 200)}…` : note;
 }
 
@@ -313,7 +315,7 @@ export function ToolRow({ item, workspace }: { item: ToolItem; workspace: string
 	);
 }
 
-/** A question from the assistant, shown in place of the message box. */
+/** A question from the assistant, shown above the message box. */
 export function DialogSheet({ dialog, onAnswer }: { dialog: DialogRequest; onAnswer(response: DialogResponse): void }) {
 	const [text, setText] = useState("");
 	return (
@@ -352,7 +354,7 @@ export function DialogSheet({ dialog, onAnswer }: { dialog: DialogRequest; onAns
 						onAnswer(text.trim() ? { value: text.trim() } : { cancelled: true });
 					}}
 				>
-					{/* biome-ignore lint/a11y/noAutofocus: the sheet replaces the message box */}
+					{/* biome-ignore lint/a11y/noAutofocus: the question has to be answered before anything else */}
 					<input
 						autoFocus
 						className="min-w-0 flex-1 rounded-lg border border-line bg-bg px-2.5 py-1.5 text-fg outline-none placeholder:text-muted focus:border-muted"

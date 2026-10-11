@@ -262,94 +262,96 @@ function App() {
 	const roundButton = "grid size-8 place-items-center !rounded-full !p-0";
 	const composer = (
 		<div className="w-full">
-			{chat.dialog ? (
-				<DialogSheet dialog={chat.dialog} onAnswer={answerDialog} key={chat.dialog.id} />
-			) : (
-				<div className={cn(card, "px-3.5 pt-3 pb-2.5 focus-within:border-muted")}>
-					{files.length > 0 && (
-						<div className="mb-2 flex flex-wrap gap-1.5">
-							{files.map((file) => (
-								<span className={chip} key={file} title={file}>
-									<span className="truncate">{fileName(file)}</span>
-									<button
-										type="button"
-										className="px-0.5 leading-none text-muted hover:text-fg"
-										aria-label={`Remove ${fileName(file)}`}
-										onClick={() => setFiles((current) => current.filter((entry) => entry !== file))}
-									>
-										×
-									</button>
-								</span>
-							))}
-						</div>
-					)}
-					<textarea
-						ref={input}
-						className="block max-h-[200px] w-full resize-none bg-transparent px-0.5 pt-0.5 text-fg outline-none placeholder:text-muted"
-						data-testid="message-input"
-						rows={empty ? 2 : 1}
-						value={draft}
-						disabled={!ready}
-						placeholder={busyElsewhere ? "Another chat is still working…" : empty ? "Ask anything, or drop a file here" : "Reply…"}
-						onChange={(event) => setDraft(event.target.value)}
-						onKeyDown={onKeyDown}
-					/>
-					<div className="mt-2 flex items-center justify-between">
-						<button
-							type="button"
-							className={cn(ghostButton, roundButton)}
-							aria-label="Attach files"
-							title="Attach files"
-							disabled={!ready}
-							onClick={() => void window.desk.pickFiles().then(addFiles)}
-						>
-							<PlusIcon />
-						</button>
-						<div className="flex items-center gap-1.5">
-							{/* Web access: when on, the assistant may search the web and open pages. */}
-							<button
-								type="button"
-								className={cn(
-									"flex h-8 items-center gap-1.5 rounded-full px-3 text-[0.87rem] disabled:opacity-40",
-									settings.web ? "bg-accent/15 text-accent hover:bg-accent/25" : "text-muted hover:bg-hover hover:text-fg",
-								)}
-								data-testid="search-toggle"
-								aria-pressed={settings.web}
-								disabled={!ready}
-								title={settings.web ? "Web search is on. Click to keep everything on this Mac." : "Web search is off; nothing leaves this Mac. Click to turn it on."}
-								onClick={() => void window.desk.setWeb(!settings.web)}
-							>
-								<GlobeIcon />
-								Search
-							</button>
-							{chat.busy ? (
-								<button
-									type="button"
-									className={cn(button, roundButton)}
-									data-testid="stop"
-									aria-label="Stop"
-									title="Stop"
-									onClick={() => chatId && void window.desk.stop(chatId)}
-								>
-									<StopIcon />
-								</button>
-							) : (
-								<button
-									type="button"
-									className={cn(primaryButton, roundButton)}
-									data-testid="send"
-									aria-label="Send"
-									title={busyElsewhere ? "Another chat is still working" : "Send"}
-									disabled={!draft.trim() || !ready || busyElsewhere}
-									onClick={() => void send(draft, files)}
-								>
-									<ArrowUpIcon />
-								</button>
-							)}
-						</div>
-					</div>
+			{/* A question from the assistant, such as confirming a delete, sits above the message box. */}
+			{chat.dialog && (
+				<div className="mb-2">
+					<DialogSheet dialog={chat.dialog} onAnswer={answerDialog} key={chat.dialog.id} />
 				</div>
 			)}
+			<div className={cn(card, "px-3.5 pt-3 pb-2.5 focus-within:border-muted")}>
+				{files.length > 0 && (
+					<div className="mb-2 flex flex-wrap gap-1.5">
+						{files.map((file) => (
+							<span className={chip} key={file} title={file}>
+								<span className="truncate">{fileName(file)}</span>
+								<button
+									type="button"
+									className="px-0.5 leading-none text-muted hover:text-fg"
+									aria-label={`Remove ${fileName(file)}`}
+									onClick={() => setFiles((current) => current.filter((entry) => entry !== file))}
+								>
+									×
+								</button>
+							</span>
+						))}
+					</div>
+				)}
+				<textarea
+					ref={input}
+					className="block max-h-[200px] w-full resize-none bg-transparent px-0.5 pt-0.5 text-fg outline-none placeholder:text-muted"
+					data-testid="message-input"
+					rows={empty ? 2 : 1}
+					value={draft}
+					disabled={!ready}
+					placeholder={busyElsewhere ? "Another chat is still working…" : empty ? "Ask anything, or drop a file here" : "Reply…"}
+					onChange={(event) => setDraft(event.target.value)}
+					onKeyDown={onKeyDown}
+				/>
+				<div className="mt-2 flex items-center justify-between">
+					<button
+						type="button"
+						className={cn(ghostButton, roundButton)}
+						aria-label="Attach files"
+						title="Attach files"
+						disabled={!ready}
+						onClick={() => void window.desk.pickFiles().then(addFiles)}
+					>
+						<PlusIcon />
+					</button>
+					<div className="flex items-center gap-1.5">
+						{/* Web access: when on, the assistant may search the web and open pages. */}
+						<button
+							type="button"
+							className={cn(
+								"flex h-8 items-center gap-1.5 rounded-full px-3 text-[0.87rem] disabled:opacity-40",
+								settings.web ? "bg-accent/15 text-accent hover:bg-accent/25" : "text-muted hover:bg-hover hover:text-fg",
+							)}
+							data-testid="search-toggle"
+							aria-pressed={settings.web}
+							disabled={!ready}
+							title={settings.web ? "Web search is on. Click to keep everything on this Mac." : "Web search is off; nothing leaves this Mac. Click to turn it on."}
+							onClick={() => void window.desk.setWeb(!settings.web)}
+						>
+							<GlobeIcon />
+							Search
+						</button>
+						{chat.busy ? (
+							<button
+								type="button"
+								className={cn(button, roundButton)}
+								data-testid="stop"
+								aria-label="Stop"
+								title="Stop"
+								onClick={() => chatId && void window.desk.stop(chatId)}
+							>
+								<StopIcon />
+							</button>
+						) : (
+							<button
+								type="button"
+								className={cn(primaryButton, roundButton)}
+								data-testid="send"
+								aria-label="Send"
+								title={busyElsewhere ? "Another chat is still working" : "Send"}
+								disabled={!draft.trim() || !ready || busyElsewhere}
+								onClick={() => void send(draft, files)}
+							>
+								<ArrowUpIcon />
+							</button>
+						)}
+					</div>
+				</div>
+			</div>
 			<div className="flex items-center justify-between gap-2 px-1.5 pt-1.5 text-[0.87rem] text-muted">
 				<div className="flex min-w-0 items-center gap-1.5">
 				{empty ? (
@@ -471,7 +473,8 @@ function App() {
 									if (item.kind === "user") {
 										return (
 											<div className="flex max-w-[85%] flex-col gap-1 self-end" data-testid="user-message" key={item.id}>
-												<div className="rounded-[14px] bg-bubble px-3.5 py-2">
+												{/* self-end: the bubble hugs its text instead of stretching to the width of the time line below. */}
+												<div className="self-end rounded-[14px] bg-bubble px-3.5 py-2">
 													{item.files.length > 0 && (
 														<div className="mb-1.5 flex flex-wrap gap-1.5">
 															{item.files.map((file) => (

@@ -5,7 +5,7 @@ import { StringDecoder } from "node:string_decoder";
 import type { AgentEvent, CatalogModel, DialogResponse } from "../shared/types.ts";
 
 const PROVIDER = "local";
-const TOOLS = ["read", "grep", "find", "ls", "write", "search", "ask"];
+const TOOLS = ["read", "grep", "find", "ls", "write", "delete", "search", "ask"];
 const COMMAND_TIMEOUT_MS = 30_000;
 
 export interface AgentOptions {
@@ -98,7 +98,7 @@ export function startAgent(options: AgentOptions): Agent {
 	mkdirSync(sessionDir, { recursive: true });
 	writeAgentConfig(agentDir, options);
 
-	const extensions = ["guard.ts", "local-model.ts", "ask.ts", "enhanced-read.ts", "web-search/index.ts"];
+	const extensions = ["guard.ts", "local-model.ts", "ask.ts", "delete.ts", "list.ts", "enhanced-read.ts", "web-search/index.ts"];
 	const args = [
 		join(agentRoot, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "rpc-entry.js"),
 		"--provider", PROVIDER,

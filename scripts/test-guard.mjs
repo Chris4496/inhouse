@@ -63,6 +63,7 @@ function createHarness() {
 	guard(pi);
 	return {
 		state,
+		ctx,
 		start: (systemPrompt = PROMPT) => handlers.before_agent_start({ type: "before_agent_start", systemPrompt }, ctx),
 		call: (toolName, input) => handlers.tool_call({ type: "tool_call", toolName, input }, ctx),
 	};
@@ -126,6 +127,54 @@ const tests = {
 		const result = guarded.start(prompt);
 		assert.ok(!result.systemPrompt.includes("You can only reach") && result.systemPrompt.includes("stay off limits"));
 		assert.equal(result.message, undefined);
+		setAccess({ roots: [workspace], files: [], web: true });
+	},
+	async "every delete asks, and a no leaves the file alone"() {
+		const guarded = createHarness();
+		const asked = [];
+		guarded.ctx.ui.confirm = async (title) => {
+			asked.push(title);
+			return guarded.state.confirmAnswer;
+		};
+		assert.match((await guarded.call("delete", { path: "notes.txt" })).reason, /chose not to delete/);
+		guarded.state.confirmAnswer = true;
+		assert.equal(await guarded.call("delete", { path: "notes.txt" }), undefined);
+		assert.deepEqual(asked, ["Move notes.txt to the Trash?", "Move notes.txt to the Trash?"]);
+		// Nothing there: no question; the tool itself reports it.
+		assert.equal(await guarded.call("delete", { path: "missing.txt" }), undefined);
+		assert.equal(asked.length, 2);
+	},
+	async "a screenshot name typed with an ordinary space finds the file"() {
+		// macOS puts a narrow no-break space before AM and PM.
+		const onDisk = "Screenshot 2025-12-14 at 10.00.05\u202FPM.png";
+		writeFileSync(join(workspace, onDisk), "png");
+		const guarded = createHarness();
+		const asked = [];
+		guarded.ctx.ui.confirm = async (title) => {
+			asked.push(title);
+			return true;
+		};
+		assert.equal(await guarded.call("delete", { path: join(workspace, "Screenshot 2025-12-14 at 10.00.05 PM.png") }), undefined);
+		assert.deepEqual(asked, [`Move ${onDisk} to the Trash?`]);
+		rmSync(join(workspace, onDisk));
+	},
+	async "delete is held to the shared folder, and never takes a main folder"() {
+		setAccess({ roots: [workspace], files: [join(temp, "secret.txt")], web: true });
+		const refused = async (path, pattern) => {
+			const guarded = createHarness();
+			guarded.state.confirmAnswer = true;
+			assert.match((await guarded.call("delete", { path }))?.reason ?? "", pattern, path);
+		};
+		await refused(join(temp, "secret.txt"), /outside the folder/);
+		await refused(".", /main folder/);
+		setAccess({ roots: [workspace], files: [], web: true, full: true });
+		await refused("~", /main folder/);
+		await refused("~/Documents", /main folder/);
+		await refused("~/.ssh/id_ed25519", /is protected/);
+		await refused(join(temp, "secret.txt"), /is protected/);
+		const guarded = createHarness();
+		guarded.state.confirmAnswer = true;
+		assert.equal(await guarded.call("delete", { path: "~/Documents/report.txt" }), undefined);
 		setAccess({ roots: [workspace], files: [], web: true });
 	},
 	async "folder listings are capped"() {

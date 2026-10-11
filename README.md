@@ -55,13 +55,14 @@ The catalog's smaller models cannot see images, so the read tool turns them into
 
 pi has no permission system, so `agent/extensions/guard.ts` is the boundary:
 
-- Tools are limited to `read`, `grep`, `find`, `ls`, `write`, `search` and `ask`. There is no shell.
+- Tools are limited to `read`, `grep`, `find`, `ls`, `write`, `delete`, `search` and `ask`. There is no shell.
 - File tools work only inside the shared folder (default `~/Documents/Pi Desk`) and on files the user attached.
 - Replacing an existing file asks the user first.
+- `delete` (`agent/extensions/delete.ts`) moves a file or folder to the Trash, and every delete asks the user first. The shared folder itself, the home folder and the folders directly in it cannot be deleted, and attached files can only be read.
 - Full access (Settings, off by default, confirmed in a system dialog) lets the file tools leave the shared folder. Still refused: reading `~/Library` (except iCloud Drive and other cloud drives), credential folders such as `~/.ssh` and `~/.aws`, and `.env` files; and saving anywhere outside the home folder and external drives, in hidden files or folders, or inside an app bundle. There is still no shell.
 - Web access is the Search button in the message box. It is on at every launch; switching it off lasts until the app is quit. Addresses on the computer or the local network are refused.
 - Each request has a budget. After three refused tool calls the tools are switched off and the model must answer in words; after six the reply is stopped. The same call is refused the third time, and a request may make 25 tool calls.
-- Folder listings and file searches are capped at 100 entries.
+- Folder listings and file searches are capped at 100 entries. `ls` is the app's own (`agent/extensions/list.ts`): it can sort by date, and a cut-off listing says how many items are missing and that name order is not date order.
 - pi reads its settings from the app's own data directory and never loads `~/.pi`, project `.pi` folders, `AGENTS.md`, skills or cloud provider keys.
 
 Known gaps: a public web address that redirects to a local one is not caught, and `search` fetches the result pages it finds without going through the guard.
