@@ -52,6 +52,20 @@ export async function runUiSmoke(window: BrowserWindow, supervisor: Supervisor):
 		await waitFor("the home screen", () => page<boolean>(`!!document.querySelector("[data-testid=message-input]:not(:disabled)")`));
 		await capture(window, "welcome");
 
+		// The settings button opens a panel with the appearance switch, and closes it again.
+		await page(`document.querySelector("[data-testid=settings-button]").click()`);
+		await waitFor("the settings panel", () => page<boolean>(`!!document.querySelector("[data-testid=settings-panel] [data-testid=theme-switch]")`));
+		await capture(window, "settings");
+		await page(`document.querySelector("[data-testid=settings-button]").click()`);
+		await waitFor("the settings panel to close", () => page<boolean>(`!document.querySelector("[data-testid=settings-panel]")`));
+
+		// The help button opens the introduction for new users.
+		await page(`document.querySelector("[data-testid=help-button]").click()`);
+		await waitFor("the introduction", () => page<boolean>(`!!document.querySelector("[data-testid=help-panel]")`));
+		await capture(window, "help");
+		await page(`document.querySelector("[data-testid=help-close]").click()`);
+		await waitFor("the introduction to close", () => page<boolean>(`!document.querySelector("[data-testid=help-panel]")`));
+
 		// The attach and send buttons sit the same distance from the edges of the message box.
 		const insets = await page<{ left: number; right: number }>(`(() => {
 			const box = document.querySelector("[data-testid=message-input]").parentElement.getBoundingClientRect();

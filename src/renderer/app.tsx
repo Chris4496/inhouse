@@ -52,13 +52,14 @@ function readCollapsed(): boolean {
 
 function App() {
 	const [status, setStatus] = useState<Status>({ phase: "checking" });
-	const [settings, setSettings] = useState<Settings>({ workspace: "", web: true });
+	const [settings, setSettings] = useState<Settings>({ workspace: "", web: true, theme: "system", fullAccess: false });
 	const [chats, setChats] = useState<ChatList>({ chats: [], foregroundCwd: "" });
 	const [conversations, dispatchChats] = useReducer(chatsReducer, {});
 	const [draft, setDraft] = useState("");
 	const [files, setFiles] = useState<string[]>([]);
 	const [dragging, setDragging] = useState(false);
 	const [collapsed, setCollapsed] = useState(readCollapsed);
+	const [fullscreen, setFullscreen] = useState(false);
 	/** Chat the user just clicked, highlighted while its assistant starts. */
 	const [opening, setOpening] = useState<string>();
 	const scroller = useRef<HTMLDivElement>(null);
@@ -70,11 +71,13 @@ function App() {
 			setStatus(snapshot.status);
 			setSettings(snapshot.settings);
 			setChats(snapshot.chats);
+			setFullscreen(snapshot.fullscreen);
 		});
 		const unsubscribe = [
 			window.desk.onStatus(setStatus),
 			window.desk.onSettings(setSettings),
 			window.desk.onChats(setChats),
+			window.desk.onFullscreen(setFullscreen),
 			window.desk.onAgentEvent((chatId, event) => dispatchChats({ type: "chat", chatId, action: { type: "agent", event, at: Date.now() } })),
 		];
 		return () => unsubscribe.forEach((off) => off());
@@ -348,6 +351,7 @@ function App() {
 				</div>
 			)}
 			<div className="flex items-center justify-between gap-2 px-1.5 pt-1.5 text-[0.87rem] text-muted">
+				<div className="flex min-w-0 items-center gap-1.5">
 				{empty ? (
 					<ProjectPicker workspace={workspace} recent={recentFolders} disabled={!ready} />
 				) : (
@@ -361,6 +365,16 @@ function App() {
 						<span className="truncate">{fileName(workspace)}</span>
 					</button>
 				)}
+				{settings.fullAccess && (
+					<span
+						className="shrink-0 rounded-full bg-danger/10 px-2 py-px text-[0.8rem] text-danger"
+						data-testid="full-access"
+						title="The assistant can read and save files in any folder on this Mac. Turn this off in Settings."
+					>
+						Full access
+					</span>
+				)}
+				</div>
 				<span className="truncate px-2" title="This model runs on your Mac">
 					{modelName}
 				</span>
@@ -392,6 +406,9 @@ function App() {
 					chats={chats.chats}
 					activeKey={activeKey}
 					enabled={ready}
+					theme={settings.theme}
+					fullAccess={settings.fullAccess}
+					fullscreen={fullscreen}
 					onToggle={toggleSidebar}
 					onNew={() => void newChat()}
 					onOpen={(saved) => void openChat(saved)}
@@ -403,7 +420,7 @@ function App() {
 				{/* With the sidebar hidden, its two buttons move up next to the window buttons. */}
 				<div className={cn("drag shrink-0 transition-[height] duration-200 ease-out", collapsed ? "h-12" : "h-7")}>
 					{collapsed && (
-						<div className="flex h-full animate-[fade-in_0.25s_ease-out] items-center gap-1 pl-[84px]">
+						<div className={cn("flex h-full animate-[fade-in_0.25s_ease-out] items-center gap-1", fullscreen ? "pl-2.5" : "pl-[84px]")}>
 							<button type="button" className={cn(iconButton, "no-drag")} title="Show sidebar" aria-label="Show sidebar" onClick={toggleSidebar}>
 								<SidebarIcon />
 							</button>

@@ -2,14 +2,22 @@ import { existsSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, powerSaveBlocker, shell } from "electron";
 import { Supervisor } from "../core/supervisor.ts";
-import type { DialogResponse } from "../shared/types.ts";
+import type { DialogResponse, Theme } from "../shared/types.ts";
 import { runUiSmoke } from "./smoke-ui.ts";
 
 const SMOKE = Boolean(process.env.PIDESK_SMOKE);
 if (process.env.PIDESK_DATA_DIR) app.setPath("userData", process.env.PIDESK_DATA_DIR);
 
-// PIDESK_THEME=light|dark overrides the system appearance (for screenshots).
-if (process.env.PIDESK_THEME === "light" || process.env.PIDESK_THEME === "dark") nativeTheme.themeSource = process.env.PIDESK_THEME;
+// PIDESK_THEME=light|dark overrides the system appearance and the saved choice (for screenshots).
+const FORCED_THEME = process.env.PIDESK_THEME === "light" || process.env.PIDESK_THEME === "dark" ? process.env.PIDESK_THEME : undefined;
+
+// Matches --bg in styles.css so the window does not flash while loading or resizing.
+const windowBackground = () => (nativeTheme.shouldUseDarkColors ? "#141413" : "#faf9f6");
+
+/** The page follows the window's appearance (prefers-color-scheme), so this switches its colours too. */
+function applyTheme(theme: Theme): void {
+	nativeTheme.themeSource = FORCED_THEME ?? theme;
+}
 
 let window: BrowserWindow | undefined;
 let supervisor: Supervisor | undefined;
@@ -55,8 +63,7 @@ function createWindow(): void {
 		show: false,
 		titleBarStyle: "hiddenInset",
 		trafficLightPosition: { x: 16, y: 16 },
-		// Matches --bg in styles.css so the window does not flash while loading.
-		backgroundColor: nativeTheme.shouldUseDarkColors ? "#141413" : "#faf9f6",
+		backgroundColor: windowBackground(),
 		webPreferences: {
 			preload: join(__dirname, "preload.js"),
 			contextIsolation: true,
@@ -67,6 +74,9 @@ function createWindow(): void {
 		},
 	});
 	window.once("ready-to-show", () => window?.show());
+	// In full screen the window buttons are gone, and the page closes the gap left for them.
+	window.on("enter-full-screen", () => send("desk:fullscreen", true));
+	window.on("leave-full-screen", () => send("desk:fullscreen", false));
 	// The window only ever shows the bundled page; links open in the browser.
 	window.webContents.setWindowOpenHandler(({ url }) => {
 		if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
@@ -80,7 +90,12 @@ function createWindow(): void {
 }
 
 function registerIpc(desk: Supervisor): void {
-	ipcMain.handle("desk:snapshot", () => ({ status: desk.status, settings: desk.settings, chats: desk.chats() }));
+	ipcMain.handle("desk:snapshot", () => ({
+		status: desk.status,
+		settings: desk.settings,
+		chats: desk.chats(),
+		fullscreen: window?.isFullScreen() ?? false,
+	}));
 	ipcMain.handle("desk:download-model", () => void desk.downloadModel());
 	ipcMain.handle("desk:cancel-download", () => desk.cancelDownload());
 	ipcMain.handle("desk:retry", () => void desk.retry());
@@ -98,6 +113,26 @@ function registerIpc(desk: Supervisor): void {
 		desk.answerDialog(String(chatId), id, response),
 	);
 	ipcMain.handle("desk:set-web", (_event, enabled: unknown) => desk.setWeb(enabled === true));
+	ipcMain.handle("desk:set-full-access", async (_event, enabled: unknown) => {
+		// Asked here, not in the page, so that nothing but the user can switch it on.
+		if (enabled === true && !desk.settings.fullAccess) {
+			if (!window) return;
+			const { response } = await dialog.showMessageBox(window, {
+				type: "warning",
+				message: "Give the assistant full access?",
+				detail:
+					"It will be able to read and save files in any folder on this Mac, not only the folder you chose. Passwords, keys, app data and system files stay off limits, and it still asks before replacing a file.\n\nWith Search on, what it reads can be used in web searches.",
+				buttons: ["Turn On Full Access", "Cancel"],
+				defaultId: 1,
+				cancelId: 1,
+			});
+			if (response !== 0) return;
+		}
+		desk.setFullAccess(enabled === true);
+	});
+	ipcMain.handle("desk:set-theme", (_event, theme: unknown) => {
+		if (theme === "system" || theme === "light" || theme === "dark") desk.setTheme(theme);
+	});
 	ipcMain.handle("desk:open-workspace", () => shell.openPath(desk.chats().foregroundCwd));
 	// The page is loaded from a file, where the browser's own clipboard API is unavailable.
 	ipcMain.handle("desk:copy-text", (_event, text: unknown) => {
@@ -153,7 +188,10 @@ if (!app.requestSingleInstanceLock()) {
 				updateBlocker();
 				send("desk:status", status);
 			},
-			onSettings: (settings) => send("desk:settings", settings),
+			onSettings: (settings) => {
+				applyTheme(settings.theme);
+				send("desk:settings", settings);
+			},
 			onChats: (chats) => {
 				working.replying = chats.chats.some((chat) => chat.running);
 				updateBlocker();
@@ -162,6 +200,8 @@ if (!app.requestSingleInstanceLock()) {
 			removeFile: (path) => shell.trashItem(path),
 			onAgentEvent: (chatId, event) => send("desk:agent-event", { chatId, event }),
 		});
+		applyTheme(supervisor.settings.theme);
+		nativeTheme.on("updated", () => window?.setBackgroundColor(windowBackground()));
 		registerIpc(supervisor);
 		createWindow();
 		void supervisor.start();

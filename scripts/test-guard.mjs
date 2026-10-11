@@ -27,6 +27,12 @@ const accessFile = join(temp, "access.json");
 const setAccess = (access) => writeFileSync(accessFile, JSON.stringify(access));
 setAccess({ roots: [workspace], files: [], web: true });
 process.env.PIDESK_ACCESS_FILE = accessFile;
+// A stand-in home folder, for the checks of what full access still protects.
+const home = join(temp, "home");
+for (const folder of [".ssh", "Documents", "Library/Keychains", "Library/Mobile Documents"]) mkdirSync(join(home, folder), { recursive: true });
+writeFileSync(join(home, ".ssh", "id_ed25519"), "key");
+writeFileSync(join(home, "Documents", "report.txt"), "report");
+process.env.HOME = home;
 
 const ALL_TOOLS = ["read", "ls", "find", "search"];
 const PROMPT = "You are Pi Desk.\n\nTools:\n- read: open a file.\n- search: search the web. One search per step.\n- ls: list a folder.";
@@ -57,7 +63,7 @@ function createHarness() {
 	guard(pi);
 	return {
 		state,
-		start: () => handlers.before_agent_start({ type: "before_agent_start", systemPrompt: PROMPT }, ctx),
+		start: (systemPrompt = PROMPT) => handlers.before_agent_start({ type: "before_agent_start", systemPrompt }, ctx),
 		call: (toolName, input) => handlers.tool_call({ type: "tool_call", toolName, input }, ctx),
 	};
 }
@@ -79,6 +85,47 @@ const tests = {
 		const guarded = createHarness();
 		assert.equal(await guarded.call("read", { path: join(temp, "secret.txt") }), undefined);
 		assert.equal((await guarded.call("write", { path: join(temp, "secret.txt"), content: "x" })).block, true);
+		setAccess({ roots: [workspace], files: [], web: true });
+	},
+	async "full access opens other folders and saves in the home folder"() {
+		setAccess({ roots: [workspace], files: [], web: true, full: true });
+		const guarded = createHarness();
+		assert.equal(await guarded.call("read", { path: join(temp, "secret.txt") }), undefined);
+		assert.equal(await guarded.call("read", { path: "~/Documents/report.txt" }), undefined);
+		assert.equal(await guarded.call("ls", { path: "/Applications" }), undefined);
+		assert.equal(await guarded.call("read", { path: join(home, "Library", "Mobile Documents", "notes.txt") }), undefined);
+		assert.equal(await guarded.call("write", { path: "~/Documents/new.txt", content: "x" }), undefined);
+		// Replacing a file still needs the user's yes.
+		assert.equal((await guarded.call("write", { path: "~/Documents/report.txt", content: "x" })).block, true);
+		setAccess({ roots: [workspace], files: [], web: true });
+	},
+	async "full access keeps passwords, app data and system locations off limits"() {
+		setAccess({ roots: [workspace], files: [], web: true, full: true });
+		const refused = async (tool, path) => {
+			// A fresh harness each time, so the refusal budget does not interfere.
+			const result = await createHarness().call(tool, { path, content: "x" });
+			assert.match(result?.reason ?? "", /is protected/, `${tool} ${path}`);
+		};
+		await refused("read", "~/.ssh/id_ed25519");
+		await refused("read", "~/.SSH/id_ed25519");
+		await refused("ls", "~/Library/Keychains");
+		await refused("read", "~/Documents/.env");
+		await refused("write", "~/.zshrc");
+		await refused("write", "~/Documents/.hidden/file.txt");
+		await refused("write", "~/Library/LaunchAgents/run.plist");
+		await refused("write", "~/Applications/Tool.app/Contents/Info.plist");
+		await refused("write", "/etc/hosts");
+		await refused("write", join(temp, "new.txt"));
+		setAccess({ roots: [workspace], files: [], web: true });
+	},
+	async "full access is explained in the prompt"() {
+		const prompt = "Tools:\n- find, grep, ls: locate files and text inside the shared folder.\n- You can only reach the shared folder and files the user attached.";
+		const guarded = createHarness();
+		assert.equal(guarded.start(prompt), undefined);
+		setAccess({ roots: [workspace], files: [], web: true, full: true });
+		const result = guarded.start(prompt);
+		assert.ok(!result.systemPrompt.includes("You can only reach") && result.systemPrompt.includes("stay off limits"));
+		assert.equal(result.message, undefined);
 		setAccess({ roots: [workspace], files: [], web: true });
 	},
 	async "folder listings are capped"() {

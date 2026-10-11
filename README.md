@@ -58,6 +58,7 @@ pi has no permission system, so `agent/extensions/guard.ts` is the boundary:
 - Tools are limited to `read`, `grep`, `find`, `ls`, `write`, `search` and `ask`. There is no shell.
 - File tools work only inside the shared folder (default `~/Documents/Pi Desk`) and on files the user attached.
 - Replacing an existing file asks the user first.
+- Full access (Settings, off by default, confirmed in a system dialog) lets the file tools leave the shared folder. Still refused: reading `~/Library` (except iCloud Drive and other cloud drives), credential folders such as `~/.ssh` and `~/.aws`, and `.env` files; and saving anywhere outside the home folder and external drives, in hidden files or folders, or inside an app bundle. There is still no shell.
 - Web access is the Search button in the message box. It is on at every launch; switching it off lasts until the app is quit. Addresses on the computer or the local network are refused.
 - Each request has a budget. After three refused tool calls the tools are switched off and the model must answer in words; after six the reply is stopped. The same call is refused the third time, and a request may make 25 tool calls.
 - Folder listings and file searches are capped at 100 entries.

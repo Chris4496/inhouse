@@ -35,11 +35,20 @@ export type Status =
 	| { phase: "ready"; model: ModelSummary }
 	| { phase: "error"; message: string; detail?: string };
 
+/** Appearance: follow the system, or always light or dark. */
+export type Theme = "system" | "light" | "dark";
+
 export interface Settings {
 	/** Folder the assistant may read and write. */
 	workspace: string;
 	/** Whether web search and reading web pages are allowed. On at every launch; not saved. */
 	web: boolean;
+	theme: Theme;
+	/**
+	 * The assistant may read and save files anywhere on the computer, not only
+	 * in the workspace. Passwords, keys, app data and system files stay off limits.
+	 */
+	fullAccess: boolean;
 }
 
 /** A conversation, as shown in the sidebar. */
@@ -72,6 +81,8 @@ export interface Snapshot {
 	status: Status;
 	settings: Settings;
 	chats: ChatList;
+	/** The window fills the screen, so the macOS window buttons are hidden. */
+	fullscreen: boolean;
 }
 
 /** A dialog requested by the agent (pi's extension UI protocol). */
@@ -96,6 +107,7 @@ export interface DeskApi {
 	/** Events from every running chat, tagged with the chat's live id. */
 	onAgentEvent(listener: (chatId: string, event: AgentEvent) => void): () => void;
 	onChats(listener: (chats: ChatList) => void): () => void;
+	onFullscreen(listener: (fullscreen: boolean) => void): () => void;
 	downloadModel(): Promise<void>;
 	cancelDownload(): Promise<void>;
 	retry(): Promise<void>;
@@ -119,6 +131,9 @@ export interface DeskApi {
 	/** Switches to a folder used by an earlier chat. */
 	setWorkspace(path: string): Promise<void>;
 	setWeb(enabled: boolean): Promise<void>;
+	setTheme(theme: Theme): Promise<void>;
+	/** Turning it on asks the user to confirm first. */
+	setFullAccess(enabled: boolean): Promise<void>;
 	openWorkspace(): Promise<void>;
 	openFile(path: string): Promise<void>;
 	copyText(text: string): Promise<void>;

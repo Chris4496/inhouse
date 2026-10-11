@@ -1,9 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { totalmem } from "node:os";
+import { homedir, totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import systemPrompt from "../../agent/SYSTEM.md";
 import { continuePrompt, messageText, splitAttachments, withAttachments } from "../shared/attachments.ts";
-import type { AgentEvent, CatalogModel, ChatList, ChatSummary, DialogResponse, Settings, Status } from "../shared/types.ts";
+import type { AgentEvent, CatalogModel, ChatList, ChatSummary, DialogResponse, Settings, Status, Theme } from "../shared/types.ts";
 import { type Agent, startAgent } from "./agent.ts";
 import { type LlamaServer, llamaBinary, startLlamaServer, stopStaleServer } from "./llama.ts";
 import { downloadWeightFile, findWeightFile, freeDiskBytes, getModel, pickModel, summarize, weightFiles } from "./models.ts";
@@ -91,10 +91,12 @@ export class Supervisor {
 		rmSync(this.accessDir, { recursive: true, force: true });
 		mkdirSync(this.accessDir, { recursive: true });
 
-		this.settings = { workspace: options.defaultWorkspace, web: true };
+		this.settings = { workspace: options.defaultWorkspace, web: true, theme: "system", fullAccess: false };
 		try {
 			const saved = JSON.parse(readFileSync(this.settingsFile, "utf8")) as Partial<Settings>;
 			if (typeof saved.workspace === "string" && existsSync(saved.workspace)) this.settings.workspace = saved.workspace;
+			if (saved.theme === "light" || saved.theme === "dark") this.settings.theme = saved.theme;
+			if (saved.fullAccess === true) this.settings.fullAccess = true;
 			// Search is deliberately not restored: it starts on at every launch, and
 			// switching it off lasts until the app is quit.
 		} catch {
@@ -331,6 +333,18 @@ export class Supervisor {
 		for (const chat of this.live.values()) this.writeAccess(chat);
 	}
 
+	/** Takes effect on the next tool call, in every live chat. */
+	setFullAccess(enabled: boolean): void {
+		this.settings = { ...this.settings, fullAccess: enabled };
+		this.saveSettings();
+		for (const chat of this.live.values()) this.writeAccess(chat);
+	}
+
+	setTheme(theme: Theme): void {
+		this.settings = { ...this.settings, theme };
+		this.saveSettings();
+	}
+
 	/**
 	 * Sets the folder for new chats. A chat keeps the folder it started in, so
 	 * an empty chat on screen is replaced by one in the new folder.
@@ -351,6 +365,12 @@ export class Supervisor {
 	canOpen(path: string): boolean {
 		for (const chat of this.live.values()) {
 			if (path === chat.cwd || path.startsWith(`${chat.cwd}/`) || chat.attached.has(path)) return true;
+		}
+		// With full access the assistant can save elsewhere in the home folder; the
+		// guard keeps it out of hidden folders, ~/Library and app bundles, and so does this.
+		if (this.settings.fullAccess && path.startsWith(`${homedir()}/`)) {
+			const parts = path.slice(homedir().length + 1).split("/");
+			return parts[0] !== "Library" && !parts.some((part) => part.startsWith(".") || part.toLowerCase().endsWith(".app"));
 		}
 		return false;
 	}
@@ -565,12 +585,12 @@ export class Supervisor {
 	}
 
 	private writeAccess(chat: LiveChat): void {
-		const access = { roots: [chat.cwd], files: [...chat.attached], web: this.settings.web };
+		const access = { roots: [chat.cwd], files: [...chat.attached], web: this.settings.web, full: this.settings.fullAccess };
 		writeFileSync(chat.accessFile, JSON.stringify(access, undefined, "\t"), { mode: 0o600 });
 	}
 
 	private saveSettings(): void {
-		writeFileSync(this.settingsFile, JSON.stringify({ workspace: this.settings.workspace }, undefined, "\t"));
+		writeFileSync(this.settingsFile, JSON.stringify({ workspace: this.settings.workspace, theme: this.settings.theme, fullAccess: this.settings.fullAccess }, undefined, "\t"));
 		this.options.onSettings(this.settings);
 	}
 
