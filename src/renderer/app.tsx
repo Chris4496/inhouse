@@ -2,7 +2,7 @@ import { type DragEvent, type KeyboardEvent, useCallback, useEffect, useReducer,
 import { createRoot } from "react-dom/client";
 import type { ChatList, ChatSummary, DeskApi, DialogResponse, Settings, Status } from "../shared/types.ts";
 import { ArrowUpIcon, ComposeIcon, FolderIcon, GlobeIcon, PlusIcon, ProjectPicker, Sidebar, SidebarIcon, StopIcon } from "./chrome.tsx";
-import { DialogSheet, fileName, Logo, Markdown, MessageMeta, readableText, Setup, Spinner, Thought, ToolRow } from "./components.tsx";
+import { DialogSheet, fileName, Logo, Markdown, MessageMeta, readableText, Setup, Spinner, Thought, ToolRow, useSlidingText } from "./components.tsx";
 import { type ChatAction, chatsReducer, initialChat } from "./state.ts";
 import { button, card, chip, cn, ghostButton, iconButton, primaryButton } from "./ui.ts";
 
@@ -259,6 +259,10 @@ function App() {
 	const recentFolders = [...new Set([settings.workspace, ...chats.chats.map((saved) => saved.cwd)])];
 	const modelName = "model" in status ? status.model.name : "";
 
+	const slidingTitle = useSlidingText<HTMLHeadingElement>();
+	/** Shown above the conversation once the chat has something in it. */
+	const chatTitle = ready && !empty ? chats.chats.find((saved) => saved.key === activeKey)?.title : undefined;
+
 	const roundButton = "grid size-8 place-items-center !rounded-full !p-0";
 	const composer = (
 		<div className="w-full">
@@ -419,10 +423,19 @@ function App() {
 			</div>
 
 			<main className="relative flex min-w-0 flex-1 flex-col">
-				{/* With the sidebar hidden, its two buttons move up next to the window buttons. */}
-				<div className={cn("drag shrink-0 transition-[height] duration-200 ease-out", collapsed ? "h-12" : "h-7")}>
+				{/*
+				  The strip above the conversation. It names the chat on screen, and with the
+				  sidebar hidden its two buttons move up here, next to the window buttons.
+				*/}
+				<div
+					className={cn(
+						"drag flex shrink-0 items-center gap-2 pr-6 transition-[height] duration-200 ease-out",
+						collapsed || chatTitle ? "h-12" : "h-7",
+						collapsed ? (fullscreen ? "pl-2.5" : "pl-[84px]") : "pl-6",
+					)}
+				>
 					{collapsed && (
-						<div className={cn("flex h-full animate-[fade-in_0.25s_ease-out] items-center gap-1", fullscreen ? "pl-2.5" : "pl-[84px]")}>
+						<div className="flex shrink-0 animate-[fade-in_0.25s_ease-out] items-center gap-1">
 							<button type="button" className={cn(iconButton, "no-drag")} title="Show sidebar" aria-label="Show sidebar" onClick={toggleSidebar}>
 								<SidebarIcon />
 							</button>
@@ -430,6 +443,18 @@ function App() {
 								<ComposeIcon />
 							</button>
 						</div>
+					)}
+					{chatTitle && (
+						// no-drag: a region that drags the window gets no pointer events, so the title could not slide.
+						<h1
+							className="no-drag min-w-0 truncate text-[0.92rem] font-medium"
+							data-testid="chat-title"
+							ref={slidingTitle.ref}
+							onMouseEnter={slidingTitle.start}
+							onMouseLeave={slidingTitle.stop}
+						>
+							{chatTitle}
+						</h1>
 					)}
 				</div>
 				{!ready ? (
@@ -461,7 +486,7 @@ function App() {
 					<>
 						<div className="relative min-h-0 flex-1">
 						<div
-							className="h-full overflow-y-auto px-6 py-2"
+							className="h-full overflow-y-auto px-6 pt-8 pb-2"
 							ref={scroller}
 							onScroll={(event) => {
 								const element = event.currentTarget;
@@ -517,7 +542,8 @@ function App() {
 								)}
 							</div>
 						</div>
-							{/* Text fades out as it nears the message box, instead of being cut off by it. */}
+							{/* Text fades out as it nears the title above and the message box below, instead of being cut off by them. */}
+							<div className="pointer-events-none absolute top-0 right-2.5 left-0 h-10 bg-linear-to-b from-bg via-bg/70 to-transparent" data-testid="fade-top" />
 							<div className="pointer-events-none absolute right-2.5 bottom-0 left-0 h-5 bg-linear-to-t from-bg/80 to-transparent" data-testid="fade" />
 						</div>
 						<footer className="shrink-0 px-6 pb-3">

@@ -2,7 +2,7 @@
 
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { ChatSummary, Theme } from "../shared/types.ts";
-import { fileName, Logo, Spinner } from "./components.tsx";
+import { fileName, Logo, Spinner, useSlidingText } from "./components.tsx";
 import { cn, ghostButton, iconButton, primaryButton } from "./ui.ts";
 
 function Icon({ children, size = 16 }: { children: ReactNode; size?: number }) {
@@ -306,6 +306,53 @@ function HelpButton() {
 	);
 }
 
+/** One chat in the sidebar. A title too long for the row slides along while the pointer is on the row. */
+function ChatRow(props: { chat: ChatSummary; active: boolean; enabled: boolean; onOpen(chat: ChatSummary): void; onDelete(chat: ChatSummary): void }) {
+	const { chat, active } = props;
+	const title = useSlidingText<HTMLSpanElement>();
+	return (
+		// A fixed height keeps the row still when the delete button appears on hover.
+		<li
+			className={cn("group flex h-9 items-center rounded-lg", active ? "bg-hover" : "hover:bg-hover")}
+			data-testid="chat-item"
+			data-active={active}
+			data-running={chat.running}
+			onMouseEnter={title.start}
+			onMouseLeave={title.stop}
+		>
+			<button
+				type="button"
+				className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-left text-[0.92rem]"
+				data-testid="chat-open"
+				title={`${chat.title}\n${chat.cwd}`}
+				disabled={!props.enabled}
+				onClick={() => props.onOpen(chat)}
+			>
+				{chat.running ? (
+					<span role="img" aria-label="Working" className="flex" data-testid="running">
+						<Spinner className="size-3" />
+					</span>
+				) : (
+					chat.unread && <span role="img" aria-label="New reply" className="size-[7px] shrink-0 rounded-full bg-accent" data-testid="unread" />
+				)}
+				<span className="truncate" ref={title.ref}>
+					{chat.title}
+				</span>
+			</button>
+			<button
+				type="button"
+				className="hidden h-full shrink-0 items-center rounded-lg px-2.5 text-muted group-hover:flex hover:text-danger focus-visible:flex disabled:!hidden"
+				title="Move to Trash"
+				aria-label={`Delete chat: ${chat.title}`}
+				disabled={!props.enabled}
+				onClick={() => props.onDelete(chat)}
+			>
+				<CloseIcon />
+			</button>
+		</li>
+	);
+}
+
 export function Sidebar(props: {
 	chats: ChatSummary[];
 	/** Key of the chat on screen. */
@@ -346,49 +393,16 @@ export function Sidebar(props: {
 					<section className="mb-4" key={group.label}>
 						<h2 className="px-2 pb-1.5 text-[0.8rem] font-medium text-muted">{group.label}</h2>
 						<ul className="flex flex-col gap-1">
-							{group.chats.map((chat) => {
-								const active = chat.key === props.activeKey;
-								return (
-									// A fixed height keeps the row still when the delete button appears on hover.
-									<li
-										className={cn("group flex h-9 items-center rounded-lg", active ? "bg-hover" : "hover:bg-hover")}
-										data-testid="chat-item"
-										data-active={active}
-										data-running={chat.running}
-										key={chat.key}
-									>
-										<button
-											type="button"
-											className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-left text-[0.92rem]"
-											data-testid="chat-open"
-											title={`${chat.title}\n${chat.cwd}`}
-											disabled={!props.enabled}
-											onClick={() => props.onOpen(chat)}
-										>
-											{chat.running ? (
-												<span role="img" aria-label="Working" className="flex" data-testid="running">
-													<Spinner className="size-3" />
-												</span>
-											) : (
-												chat.unread && (
-													<span role="img" aria-label="New reply" className="size-[7px] shrink-0 rounded-full bg-accent" data-testid="unread" />
-												)
-											)}
-											<span className="truncate">{chat.title}</span>
-										</button>
-										<button
-											type="button"
-											className="hidden h-full shrink-0 items-center rounded-lg px-2.5 text-muted group-hover:flex hover:text-danger focus-visible:flex disabled:!hidden"
-											title="Move to Trash"
-											aria-label={`Delete chat: ${chat.title}`}
-											disabled={!props.enabled}
-											onClick={() => props.onDelete(chat)}
-										>
-											<CloseIcon />
-										</button>
-									</li>
-								);
-							})}
+							{group.chats.map((chat) => (
+								<ChatRow
+									chat={chat}
+									active={chat.key === props.activeKey}
+									enabled={props.enabled}
+									onOpen={props.onOpen}
+									onDelete={props.onDelete}
+									key={chat.key}
+								/>
+							))}
 						</ul>
 					</section>
 				))}

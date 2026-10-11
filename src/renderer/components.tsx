@@ -1,6 +1,6 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { DialogRequest, DialogResponse, Status } from "../shared/types.ts";
 import type { Item } from "./state.ts";
 import { button, card, cn, linkButton, primaryButton } from "./ui.ts";
@@ -65,6 +65,54 @@ function formatTime(time: number): string {
 	if (date.toDateString() === new Date().toDateString()) return clock;
 	const sameYear = date.getFullYear() === new Date().getFullYear();
 	return `${date.toLocaleDateString(undefined, { month: "short", day: "numeric", year: sameYear ? undefined : "numeric" })}, ${clock}`;
+}
+
+/** How fast a cut-off title slides along under the pointer, and how long it waits first. */
+const SLIDE_SPEED = 60; // pixels a second
+const SLIDE_DELAY_MS = 250;
+
+/**
+ * For one line of text that is cut off with an ellipsis: `start` slides it
+ * left until its end shows, and `stop` puts it back. Put `ref` on the element
+ * that carries `truncate`, and call the two from whatever the pointer hovers.
+ * Text that already fits stays where it is.
+ */
+export function useSlidingText<T extends HTMLElement>() {
+	const ref = useRef<T>(null);
+	const frame = useRef(0);
+	useEffect(() => () => cancelAnimationFrame(frame.current), []);
+
+	const start = () => {
+		const element = ref.current;
+		if (!element) return;
+		cancelAnimationFrame(frame.current);
+		const began = performance.now();
+		let last = began;
+		// Kept here because the element rounds what it is given.
+		let offset = 0;
+		const step = (now: number) => {
+			// Measured each time: hovering can reveal a button that narrows the text.
+			const hidden = element.scrollWidth - element.clientWidth;
+			// It keeps watching at the end of the slide, in case the text narrows after it got there.
+			if (now - began >= SLIDE_DELAY_MS && hidden > 0) {
+				// The ellipsis would otherwise stay over the text sliding past.
+				element.style.textOverflow = "clip";
+				offset = Math.min(hidden, offset + ((now - last) * SLIDE_SPEED) / 1000);
+				element.scrollLeft = offset;
+			}
+			last = now;
+			frame.current = requestAnimationFrame(step);
+		};
+		frame.current = requestAnimationFrame(step);
+	};
+	const stop = () => {
+		cancelAnimationFrame(frame.current);
+		const element = ref.current;
+		if (!element) return;
+		element.scrollLeft = 0;
+		element.style.textOverflow = "";
+	};
+	return { ref, start, stop };
 }
 
 /** The small line under a message: when it was written, and a button to copy it. */
