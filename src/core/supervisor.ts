@@ -31,6 +31,8 @@ export interface SupervisorOptions {
 interface LiveChat {
 	id: string;
 	agent: Agent;
+	/** Settles once the assistant has started; a message sent sooner waits for it. */
+	ready: Promise<void>;
 	cwd: string;
 	accessFile: string;
 	/** Files the user attached in this chat; readable in addition to its folder. */
@@ -291,7 +293,7 @@ export class Supervisor {
 		return this.serial(async () => {
 			const current = this.foregroundChat();
 			if (current && !current.title && current.cwd === this.settings.workspace) return;
-			await this.show(await this.createChat(this.settings.workspace));
+			await this.show(this.startChat(this.settings.workspace));
 		});
 	}
 
@@ -346,7 +348,7 @@ export class Supervisor {
 			if (live) {
 				const wasForeground = live.id === this.foreground;
 				await this.closeChat(live);
-				if (wasForeground) await this.show(await this.createChat(this.settings.workspace));
+				if (wasForeground) await this.show(this.startChat(this.settings.workspace));
 			}
 			if (dirname(path) === this.sessionDir && path.endsWith(".jsonl") && existsSync(path)) {
 				await this.options.removeFile(path);
@@ -378,6 +380,7 @@ export class Supervisor {
 		chat.request = text;
 		this.emitChats();
 		try {
+			await chat.ready;
 			await chat.agent.prompt(withAttachments(text, files));
 		} catch (error) {
 			chat.busy = false;
@@ -429,7 +432,7 @@ export class Supervisor {
 			this.saveSettings();
 			const current = this.foregroundChat();
 			if (this.status.phase === "ready" && (!current || !current.title)) {
-				await this.show(await this.createChat(workspace));
+				await this.show(this.startChat(workspace));
 			}
 		});
 	}
@@ -498,8 +501,23 @@ export class Supervisor {
 		}
 	}
 
-	/** Starts an agent for a new chat, or for a saved one when given its session file. */
+	/** Starts an agent for a new chat, or for a saved one when given its session file, and waits until it is up. */
 	private async createChat(cwd: string, sessionPath?: string): Promise<LiveChat> {
+		const chat = this.startChat(cwd, sessionPath);
+		try {
+			await chat.ready;
+		} catch (error) {
+			await this.closeChat(chat);
+			throw error;
+		}
+		return chat;
+	}
+
+	/**
+	 * Starts an agent without waiting for it, so an empty chat can be on screen
+	 * at once. `ready` tells when it is up.
+	 */
+	private startChat(cwd: string, sessionPath?: string): LiveChat {
 		const llama = this.llama;
 		if (!llama) throw new Error("The assistant is not ready yet.");
 		const id = `chat-${++this.nextChatId}`;
@@ -520,6 +538,7 @@ export class Supervisor {
 			reply: "",
 			titleTried: false,
 			agent: undefined as unknown as Agent,
+			ready: Promise.resolve(),
 		};
 		this.writeAccess(chat);
 		chat.agent = startAgent({
@@ -572,14 +591,12 @@ export class Supervisor {
 			this.emitChats();
 		});
 
-		try {
-			// The first command returns once pi has loaded its extensions and model.
-			if (sessionPath) await chat.agent.switchSession(sessionPath);
-			else await chat.agent.newSession();
-		} catch (error) {
-			await this.closeChat(chat);
+		// The first command returns once pi has loaded its extensions and model.
+		chat.ready = (sessionPath ? chat.agent.switchSession(sessionPath) : chat.agent.newSession()).catch((error) => {
 			throw new Error(`The assistant could not start. ${tail(logFile) || errorText(error)}`);
-		}
+		});
+		// A failed start is reported to whoever waits on `ready`; nobody may be waiting yet.
+		chat.ready.catch(() => undefined);
 		return chat;
 	}
 
