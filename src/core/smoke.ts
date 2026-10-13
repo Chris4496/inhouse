@@ -195,14 +195,17 @@ image.save("${picture}")`,
 	const after = await ask("Read roster.txt. Who is on call this week?");
 	expect(after.tools.some((tool) => !tool.isError) && /Tomasz/.test(after.reply), "tools work again on the next request");
 	await supervisor.newChat();
-	await ask("Read meeting-notes.txt. What date does the launch move to?");
+	// Checked while the reply is being written: once it is in, the model writes a title of its own.
+	const titled = await begin(foreground(), "Read meeting-notes.txt. What date does the launch move to?");
+	const untitled = supervisor.chats().chats.find((chat) => chat.id === foreground());
+	expect(/^Read meeting-notes\.txt/.test(untitled?.title ?? ""), "chat is titled from the first message");
+	await titled.done;
 
 	// The chat list is refreshed just after the reply settles.
 	await pause(500);
 	const saved = supervisor.chats();
 	const current = saved.chats[0];
 	expect(saved.chats.length === 2 && current?.id === saved.foreground && !current?.running, "conversations appear in the chat list, newest first");
-	expect(/^Read meeting-notes\.txt/.test(current?.title ?? ""), "chat is titled from the first message");
 	const first = saved.chats[1]?.key ?? "";
 	await supervisor.newChat();
 	const fresh = await ask("What was the vault code I asked about earlier? Answer 'unknown' if you cannot tell.");
@@ -211,7 +214,8 @@ image.save("${picture}")`,
 	expect((reopened.messages?.length ?? 0) >= 6, "reopened chat returns its messages");
 	const recalled = await ask("What was the vault code? Reply with the number only.");
 	expect(recalled.reply.includes("7741"), "reopened chat remembers the conversation");
-	expect(supervisor.chats().chats.length === 3, "all chats are listed");
+	const known = new Set(supervisor.chats().chats.map((chat) => chat.key));
+	expect(known.size === 3, "all chats are listed");
 
 	// Leave a chat working, read another, and come back.
 	await supervisor.newChat();
@@ -233,7 +237,8 @@ image.save("${picture}")`,
 	const finished = await background.done;
 	expect(finished.tools.some((tool) => tool.name === "read" && !tool.isError) && finished.reply.length > 40, "the background chat finishes its reply");
 	await pause(500);
-	const doneChat = supervisor.chats().chats.find((chat) => chat.title.startsWith("Read meeting-notes.txt, then write"));
+	// Found as the one chat that is new to the list: its title is the model's by now.
+	const doneChat = supervisor.chats().chats.find((chat) => !known.has(chat.key));
 	expect(doneChat !== undefined && !doneChat.running && doneChat.unread && !doneChat.id, "it is then marked unread and its assistant is released");
 	const side = await ask("What was the vault code? Reply with the number only.");
 	expect(side.reply.includes("7741"), "once it finishes, the chat on screen can send again");
