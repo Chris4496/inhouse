@@ -1,0 +1,12 @@
+INVOICE INV-1042
+From: Pellham Office Ltd
+To: Kestrel Logistics
+Invoice date: 9 February 2026
+Due date: 11 March 2026
+
+Description                     Amount
+Packaging, bulk order            9,009.26
+Subtotal                        9,009.26
+Sales tax (8%)                  720.74
+Already paid                    0.00
+AMOUNT DUE                      9,730.00

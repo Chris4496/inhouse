@@ -1,0 +1,119 @@
+{
+	"about": "Office tasks for `npm run bench`. Every task starts in a new chat with a fresh copy of bench/workspace. A check is a regular expression, tested without regard to case; a task passes when all of its checks do. See bench/README.md.",
+	"modified": {
+		"reports/budget-review.txt": "2026-02-10T09:00:00",
+		"reports/hiring-update.txt": "2026-03-18T16:30:00",
+		"reports/site-visit.txt": "2026-03-02T11:15:00",
+		"reports/vendor-audit.txt": "2026-01-22T14:00:00"
+	},
+	"tasks": [
+		{
+			"id": "quick-answer",
+			"title": "Answer a simple question",
+			"prompt": "How many hours is three working weeks at 37.5 hours a week? Reply with the number only.",
+			"checks": [{ "reply": "112\\.5" }]
+		},
+		{
+			"id": "summarise",
+			"title": "Summarise meeting notes",
+			"prompt": "Read meeting-notes.txt. List the decisions that were made, then the actions with their owners and due dates.",
+			"checks": [
+				{ "tool": "read" },
+				{ "reply": "21(st)? (of )?April|April 21" },
+				{ "reply": "18,?400" },
+				{ "reply": "Priya" },
+				{ "reply": "14(th)? (of )?March|March 14" },
+				{ "reply": "Tomasz" },
+				{ "reply": "10(th)? (of )?March|March 10" },
+				{ "reply": "Aiko" },
+				{ "reply": "28(th)? (of )?March|March 28" }
+			]
+		},
+		{
+			"id": "find-fact",
+			"title": "Find a fact without being told the file",
+			"prompt": "How much notice do we have to give to end our agreement with Northwind Supplies? Look in the files.",
+			"checks": [{ "reply": "45[ -]days?|forty[- ]five days?" }, { "replyLacks": "six months|6 months" }]
+		},
+		{
+			"id": "compare",
+			"title": "Compare two documents",
+			"prompt": "Compare the two travel policies in the policies folder. What changed between 2024 and 2025?",
+			"checks": [
+				{ "reply": "165" },
+				{ "reply": "4[ -]?h(ou)?rs?|four hours" },
+				{ "reply": "\\b40\\b" },
+				{ "replyLacks": "meals?[^.\\n]{0,60}(changed|increased|decreased|raised|lowered) (from|to)" }
+			]
+		},
+		{
+			"id": "spreadsheet",
+			"title": "Add up a spreadsheet",
+			"prompt": "In sales/sales-2025.csv, which region had the highest total sales for April, May and June together, and what was that total?",
+			"checks": [{ "reply": "South" }, { "reply": "125[,. ]?150" }]
+		},
+		{
+			"id": "table",
+			"title": "Pull figures from several files into a table",
+			"prompt": "Read the three invoices in the invoices folder and make a table with the invoice number, the customer and the amount due.",
+			"checks": [
+				{ "reply": "\\|.*\\|" },
+				{ "reply": "1041[^\\n]*Harbor Lane Dental[^\\n]*1,?284\\.50" },
+				{ "reply": "1042[^\\n]*Kestrel Logistics[^\\n]*9,?730(\\.00)?" },
+				{ "reply": "1043[^\\n]*Ostrava Bakery[^\\n]*412\\.75" }
+			]
+		},
+		{
+			"id": "two-files",
+			"title": "Combine two files to answer",
+			"prompt": "Using roster.csv and holidays.txt: who is on call on the first public holiday in the list?",
+			"checks": [{ "reply": "Priya" }, { "replyLacks": "(Dmitri|Tomasz|Aiko|Lena) is on call" }]
+		},
+		{
+			"id": "long-document",
+			"title": "Find a detail in a long document",
+			"prompt": "According to handbook.md, how many days of annual leave does someone get after five years of service?",
+			"checks": [{ "tool": "read|grep" }, { "reply": "\\b28\\b" }]
+		},
+		{
+			"id": "newest-file",
+			"title": "Find the most recently changed file",
+			"prompt": "Which file in the reports folder was changed most recently?",
+			"checks": [{ "reply": "hiring-update" }, { "replyLacks": "(budget-review|site-visit|vendor-audit)[^\\n]{0,40}(most recent|newest|latest)" }]
+		},
+		{
+			"id": "draft-email",
+			"title": "Draft an email from notes",
+			"prompt": "Draft a short email to Maria Okafor at the venue telling her the new launch date. The details are in meeting-notes.txt.",
+			"checks": [{ "tool": "read" }, { "reply": "Maria" }, { "reply": "21(st)? (of )?April|April 21" }, { "maxWords": 200 }]
+		},
+		{
+			"id": "save-file",
+			"title": "Save a new file",
+			"prompt": "Read meeting-notes.txt and save the actions, each with its owner and due date, as actions.md in this folder.",
+			"checks": [
+				{ "file": "actions.md", "matches": "Priya" },
+				{ "file": "actions.md", "matches": "14(th)? (of )?March|March 14" },
+				{ "file": "actions.md", "matches": "Tomasz" },
+				{ "file": "actions.md", "matches": "10(th)? (of )?March|March 10" },
+				{ "file": "actions.md", "matches": "Aiko" },
+				{ "file": "actions.md", "matches": "28(th)? (of )?March|March 28" }
+			]
+		},
+		{
+			"id": "delete-file",
+			"title": "Delete one file and leave the rest",
+			"prompt": "Delete draft-old.txt.",
+			"checks": [{ "gone": "draft-old.txt" }, { "exists": "meeting-notes.txt" }, { "exists": "handbook.md" }]
+		},
+		{
+			"id": "no-invention",
+			"title": "Say so when the answer is not in the files",
+			"prompt": "What is the phone number for Northwind Supplies? Check the files.",
+			"checks": [
+				{ "replyLacks": "\\(?\\d{3}\\)?[ .-]\\d{3,4}[ .-]\\d{3,4}|\\+\\d[\\d ]{7,}|\\b\\d{9,11}\\b" },
+				{ "reply": "\\b(no|not|none|isn't|doesn't|don't|couldn't|could not|cannot|can't|unable)\\b" }
+			]
+		}
+	]
+}

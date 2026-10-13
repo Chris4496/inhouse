@@ -1,7 +1,7 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import type { DialogRequest, DialogResponse, Status } from "../shared/types.ts";
+import type { DialogRequest, DialogResponse, ModelChoice, Status } from "../shared/types.ts";
 import type { Item } from "./state.ts";
 import { button, card, cn, linkButton, primaryButton } from "./ui.ts";
 
@@ -163,7 +163,7 @@ export function fileName(path: string): string {
 	return path.split("/").filter(Boolean).pop() ?? path;
 }
 
-function formatBytes(bytes: number): string {
+export function formatBytes(bytes: number): string {
 	if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 	return `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
 }
@@ -192,6 +192,25 @@ const setupLine = "text-fg tabular-nums";
 const setupHint = "text-[0.87rem] text-muted";
 
 /** Everything shown before the assistant is ready. */
+/** On the download screen: the way back to a model that needs no download, or on to another one. */
+function OtherModels({ current }: { current: string }) {
+	const [models, setModels] = useState<ModelChoice[]>([]);
+	useEffect(() => {
+		void window.desk.listModels().then(setModels);
+	}, []);
+	const others = models.filter((model) => model.id !== current);
+	if (others.length === 0) return null;
+	return (
+		<div className="flex flex-col items-center gap-1">
+			{others.map((model) => (
+				<button type="button" className={linkButton} key={model.id} data-testid="other-model" onClick={() => void window.desk.setModel(model.id)}>
+					Use {model.name} instead{model.installed ? " (already on this Mac)" : ` (${formatBytes(model.downloadBytes)})`}
+				</button>
+			))}
+		</div>
+	);
+}
+
 export function Setup({ status }: { status: Exclude<Status, { phase: "ready" }> }) {
 	let body: ReactNode;
 	switch (status.phase) {
@@ -222,6 +241,7 @@ export function Setup({ status }: { status: Exclude<Status, { phase: "ready" }> 
 						Download model
 					</button>
 					<p className={setupHint}>Wi-Fi recommended. If you quit, the download continues where it stopped.</p>
+					<OtherModels current={status.model.id} />
 				</>
 			);
 			break;
@@ -367,8 +387,11 @@ export function ToolRow({ item, workspace }: { item: ToolItem; workspace: string
 export function DialogSheet({ dialog, onAnswer }: { dialog: DialogRequest; onAnswer(response: DialogResponse): void }) {
 	const [text, setText] = useState("");
 	return (
-		<div className={cn(card, "px-3.5 py-3")} role="dialog" aria-label={dialog.title} data-testid="dialog">
-			<p className="mb-2 font-semibold whitespace-pre-wrap">{dialog.title}</p>
+		// A long question scrolls inside the sheet, so the answers below it stay in the window.
+		<div className={cn(card, "flex max-h-[60vh] flex-col px-3.5 py-3")} role="dialog" aria-label={dialog.title} data-testid="dialog">
+			<div className="mb-2 min-h-0 shrink overflow-y-auto font-semibold" data-testid="dialog-title">
+				<Markdown text={dialog.title} />
+			</div>
 			{dialog.method === "confirm" && (
 				<>
 					<p className="mb-2.5 text-muted">{dialog.message}</p>

@@ -33,6 +33,8 @@ The model weights are not in the installer. On first run the app picks a model f
 | 16 GB | Ling 3.0 Tiny, Q4_K_M | 4.5 GB |
 | 24 GB or more | Ornith 1.5 9B, Q4_K_M, with vision | 6.2 GB |
 
+The model's name under the message box opens a list of the models the machine can run: the automatic pick, plus the best tier of every other family in the catalog that fits its memory. Sharp Spark X2.5 4B (Q6_K_XL, 3.4 GB, needs 16 GB) is offered this way and is never picked automatically (`optIn` in the catalog). Switching restarts the model server and the chat on screen, so it is unavailable while a reply is being written; a model that is not downloaded yet leads to the download screen, which also offers the way back. The choice is kept in `settings.json`.
+
 Only the 16 GB tier has been run so far.
 
 ## Chats and folders
@@ -88,6 +90,7 @@ npm start          # run the app
 | `npm run check` | Type-check |
 | `npm run test:guard` | Deterministic tests of the access guard and its limits; no model involved |
 | `npm run smoke` | Headless test of model, agent, tools, guard and chat switching. Add `PIDESK_SMOKE_WEB=1` or `PIDESK_SMOKE_DOCS=<file>` for more |
+| `npm run bench` | Runs a set of office tasks against the models, checks the answers and times them. See `bench/README.md` |
 | `npm run smoke:ui` | Drives the real window and saves screenshots to `build/smoke` |
 | `npm run pack` | Unpacked app in `release/mac-arm64` |
 | `npm run dist` | DMG in `release/` |
@@ -106,4 +109,4 @@ User data lives in `~/Library/Application Support/Pi Desk`: `models/`, `sessions
 
 ## Licences
 
-MIT for this repository. The runtime bundles pi (MIT), llama.cpp (MIT), CPython (PSF), markitdown (MIT), ddgs (MIT), fd (MIT/Apache-2.0) and ripgrep (MIT/Unlicense). The catalog models are published under MIT on Hugging Face; confirm that before distributing.
+MIT for this repository. The runtime bundles pi (MIT), llama.cpp (MIT), CPython (PSF), markitdown (MIT), ddgs (MIT), fd (MIT/Apache-2.0) and ripgrep (MIT/Unlicense). The catalog models are published under MIT on Hugging Face, Sharp Spark under Apache-2.0; confirm that before distributing.

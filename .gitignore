@@ -3,6 +3,7 @@ node_modules/
 /build/
 /release/
 /.cache/
+/bench/results/
 # Build output of the vendored pi packages.
 /vendor/pi/packages/*/dist/
 .DS_Store

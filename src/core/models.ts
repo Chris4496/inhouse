@@ -20,10 +20,23 @@ export interface DownloadProgress {
 export function pickModel(totalRamBytes: number): CatalogModel {
 	// Reported memory sits slightly under the nominal size, so round to whole GB.
 	const ramGb = Math.round(totalRamBytes / 1024 ** 3);
-	const sorted = [...MODELS].sort((a, b) => a.minRamGb - b.minRamGb);
+	const sorted = MODELS.filter((model) => !model.optIn).sort((a, b) => a.minRamGb - b.minRamGb);
 	const smallest = sorted[0];
 	if (!smallest) throw new Error("The model catalog is empty.");
 	return sorted.findLast((model) => model.minRamGb <= ramGb) ?? smallest;
+}
+
+/** The models the user may switch between: per family, the best tier this machine has the memory for. */
+export function modelChoices(totalRamBytes: number): CatalogModel[] {
+	const ramGb = Math.round(totalRamBytes / 1024 ** 3);
+	const picked = pickModel(totalRamBytes);
+	const best = new Map<string, CatalogModel>([[picked.family, picked]]);
+	for (const model of MODELS) {
+		if (model.family === picked.family || model.minRamGb > ramGb) continue;
+		const current = best.get(model.family);
+		if (!current || model.minRamGb > current.minRamGb) best.set(model.family, model);
+	}
+	return [...best.values()];
 }
 
 export function getModel(id: string): CatalogModel | undefined {
@@ -36,7 +49,7 @@ export function weightFiles(model: CatalogModel): WeightFile[] {
 
 export function summarize(model: CatalogModel): ModelSummary {
 	const downloadBytes = weightFiles(model).reduce((sum, file) => sum + file.size, 0);
-	return { id: model.id, name: model.name, downloadBytes };
+	return { id: model.id, name: model.name, trait: model.trait, downloadBytes };
 }
 
 /**

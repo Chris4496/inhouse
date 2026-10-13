@@ -99,8 +99,11 @@ function registerIpc(desk: Supervisor): void {
 	ipcMain.handle("desk:download-model", () => void desk.downloadModel());
 	ipcMain.handle("desk:cancel-download", () => desk.cancelDownload());
 	ipcMain.handle("desk:retry", () => void desk.retry());
+	ipcMain.handle("desk:list-models", () => desk.models());
+	ipcMain.handle("desk:set-model", (_event, id: unknown) => desk.setModel(String(id)));
 	ipcMain.handle("desk:new-chat", () => desk.newChat());
 	ipcMain.handle("desk:open-chat", (_event, key: unknown) => desk.openChat(String(key)));
+	ipcMain.handle("desk:preview-chat", (_event, key: unknown) => desk.previewChat(String(key)));
 	ipcMain.handle("desk:delete-chat", (_event, key: unknown) => desk.deleteChat(String(key)));
 	ipcMain.handle("desk:prompt", (_event, chatId: unknown, text: unknown, files: unknown) => {
 		if (typeof chatId !== "string" || typeof text !== "string" || !Array.isArray(files)) throw new Error("Invalid message.");

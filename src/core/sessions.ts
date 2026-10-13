@@ -78,3 +78,46 @@ export function listChats(sessionDir: string): SavedChat[] {
 	}
 	return chats.sort((a, b) => b.modified - a.modified);
 }
+
+interface Entry {
+	type?: string;
+	id?: string;
+	parentId?: string | null;
+	message?: unknown;
+	firstKeptEntryId?: string;
+}
+
+/**
+ * The conversation in a pi session file, read the way pi loads it: the entries
+ * leading up to the latest one and, once pi has tidied the conversation, only
+ * those it kept.
+ */
+export function readMessages(path: string): unknown[] {
+	const byId = new Map<string, Entry>();
+	let latest: Entry | undefined;
+	for (const line of readFileSync(path, "utf8").split("\n")) {
+		if (!line.trim()) continue;
+		try {
+			const entry = JSON.parse(line) as Entry;
+			if (entry.type === "session" || typeof entry.id !== "string") continue;
+			byId.set(entry.id, entry);
+			latest = entry;
+		} catch {
+			// Not a complete entry.
+		}
+	}
+	const chain: Entry[] = [];
+	const seen = new Set<Entry>();
+	for (let entry = latest; entry && !seen.has(entry); entry = entry.parentId ? byId.get(entry.parentId) : undefined) {
+		seen.add(entry);
+		chain.push(entry);
+	}
+	chain.reverse();
+	let kept = chain;
+	const tidied = chain.findLastIndex((entry) => entry.type === "compaction");
+	if (tidied !== -1) {
+		const from = chain.findIndex((entry) => entry.id === chain[tidied]?.firstKeptEntryId);
+		kept = [...(from !== -1 && from < tidied ? chain.slice(from, tidied) : []), ...chain.slice(tidied + 1)];
+	}
+	return kept.flatMap((entry) => (entry.type === "message" && entry.message ? [entry.message] : []));
+}

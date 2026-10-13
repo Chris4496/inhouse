@@ -11,6 +11,12 @@ export interface WeightFile {
 export interface CatalogModel {
 	id: string;
 	name: string;
+	/** Tiers of one model share a family; the app offers the best tier the machine can run. */
+	family: string;
+	/** One word telling the user what the model is good at, such as "Fast". */
+	trait?: string;
+	/** Offered as a choice, but never picked on the user's behalf. */
+	optIn?: boolean;
 	minRamGb: number;
 	contextWindow: number;
 	maxTokens: number;
@@ -23,7 +29,14 @@ export interface CatalogModel {
 export interface ModelSummary {
 	id: string;
 	name: string;
+	trait?: string;
 	downloadBytes: number;
+}
+
+/** A model the user can switch to. */
+export interface ModelChoice extends ModelSummary {
+	/** Its files are on this Mac already, so choosing it needs no download. */
+	installed: boolean;
 }
 
 export type Status =
@@ -49,6 +62,8 @@ export interface Settings {
 	 * in the workspace. Passwords, keys, app data and system files stay off limits.
 	 */
 	fullAccess: boolean;
+	/** Catalog id of the model in use. */
+	model: string;
 }
 
 /** A conversation, as shown in the sidebar. */
@@ -111,6 +126,13 @@ export interface DeskApi {
 	downloadModel(): Promise<void>;
 	cancelDownload(): Promise<void>;
 	retry(): Promise<void>;
+	/** The models this Mac can run. */
+	listModels(): Promise<ModelChoice[]>;
+	/**
+	 * Switches to another model, which restarts the engine: every chat is closed
+	 * first. A model that is not on this Mac yet leads to the download screen.
+	 */
+	setModel(id: string): Promise<void>;
 
 	/** Puts a fresh chat on screen. Chats that are still working keep running. */
 	newChat(): Promise<void>;
@@ -120,6 +142,11 @@ export interface DeskApi {
 	 * null when it was already live.
 	 */
 	openChat(key: string): Promise<{ id: string; messages: unknown[] | null }>;
+	/**
+	 * A saved chat's messages, read from disk without waiting for its assistant,
+	 * to show while `openChat` is under way. Null when the chat is already live.
+	 */
+	previewChat(key: string): Promise<unknown[] | null>;
 	deleteChat(key: string): Promise<void>;
 	prompt(chatId: string, text: string, files: string[]): Promise<void>;
 	stop(chatId: string): Promise<void>;

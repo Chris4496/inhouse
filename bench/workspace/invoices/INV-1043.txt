@@ -1,0 +1,12 @@
+INVOICE INV-1043
+From: Pellham Office Ltd
+To: Ostrava Bakery
+Invoice date: 16 February 2026
+Due date: 18 March 2026
+
+Description                     Amount
+Stationery                         475.00
+Subtotal                        475.00
+Sales tax (8%)                  38.00
+Already paid                    100.25
+AMOUNT DUE                      412.75

@@ -3,11 +3,11 @@ import { homedir, totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import systemPrompt from "../../agent/SYSTEM.md";
 import { continuePrompt, messageText, splitAttachments, withAttachments } from "../shared/attachments.ts";
-import type { AgentEvent, CatalogModel, ChatList, ChatSummary, DialogResponse, Settings, Status, Theme } from "../shared/types.ts";
+import type { AgentEvent, CatalogModel, ChatList, ChatSummary, DialogResponse, ModelChoice, Settings, Status, Theme } from "../shared/types.ts";
 import { type Agent, startAgent } from "./agent.ts";
 import { type LlamaServer, llamaBinary, startLlamaServer, stopStaleServer } from "./llama.ts";
-import { downloadWeightFile, findWeightFile, freeDiskBytes, getModel, pickModel, summarize, weightFiles } from "./models.ts";
-import { chatTitle, listChats } from "./sessions.ts";
+import { downloadWeightFile, findWeightFile, freeDiskBytes, getModel, modelChoices, pickModel, summarize, weightFiles } from "./models.ts";
+import { chatTitle, listChats, readMessages } from "./sessions.ts";
 import { generateTitle, TitleStore } from "./titles.ts";
 
 export interface SupervisorOptions {
@@ -73,7 +73,9 @@ export class Supervisor {
 	settings: Settings;
 
 	private readonly options: SupervisorOptions;
-	private readonly model: CatalogModel;
+	private model: CatalogModel;
+	/** The models offered to the user; the one in use is among them. */
+	private readonly choices: CatalogModel[];
 	private readonly modelsDir: string;
 	private readonly accessDir: string;
 	private readonly settingsFile: string;
@@ -102,24 +104,27 @@ export class Supervisor {
 		rmSync(this.accessDir, { recursive: true, force: true });
 		mkdirSync(this.accessDir, { recursive: true });
 
-		this.settings = { workspace: options.defaultWorkspace, web: true, theme: "system", fullAccess: false };
+		// PIDESK_MODEL overrides the automatic and the saved choice (for testing other tiers).
+		const override = process.env.PIDESK_MODEL ? getModel(process.env.PIDESK_MODEL) : undefined;
+		let model = override ?? pickModel(totalmem());
+		this.choices = modelChoices(totalmem());
+		if (!this.choices.includes(model)) this.choices.unshift(model);
+
+		this.settings = { workspace: options.defaultWorkspace, web: true, theme: "system", fullAccess: false, model: model.id };
 		try {
 			const saved = JSON.parse(readFileSync(this.settingsFile, "utf8")) as Partial<Settings>;
 			if (typeof saved.workspace === "string" && existsSync(saved.workspace)) this.settings.workspace = saved.workspace;
 			if (saved.theme === "light" || saved.theme === "dark") this.settings.theme = saved.theme;
 			if (saved.fullAccess === true) this.settings.fullAccess = true;
+			if (!override) model = this.choices.find((choice) => choice.id === saved.model) ?? model;
 			// Search is deliberately not restored: it starts on at every launch, and
 			// switching it off lasts until the app is quit.
 		} catch {
 			// First run.
 		}
 
-		// PIDESK_MODEL overrides the automatic choice (for testing other tiers).
-		const override = process.env.PIDESK_MODEL ? getModel(process.env.PIDESK_MODEL) : undefined;
-		const model = override ?? pickModel(totalmem());
-		// PIDESK_CONTEXT shrinks the context window, to test what happens when it fills up.
-		const context = Number(process.env.PIDESK_CONTEXT);
-		this.model = context > 0 ? { ...model, contextWindow: context, maxTokens: Math.min(model.maxTokens, Math.floor(context / 4)) } : model;
+		this.settings.model = model.id;
+		this.model = sized(model);
 	}
 
 	/** Brings the app to "ready", or to "needs-model" if the weights are missing. */
@@ -214,6 +219,37 @@ export class Supervisor {
 		await this.start();
 	}
 
+	models(): ModelChoice[] {
+		return this.choices.map((model) => ({
+			...summarize(model),
+			installed: weightFiles(model).every((file) => findWeightFile(file, this.modelsDir)),
+		}));
+	}
+
+	/**
+	 * Switches to another model. The engine holds one model at a time, so it and
+	 * every chat's assistant are restarted; a model that is not on this Mac yet
+	 * leads to the download screen, from which the user can also switch back.
+	 */
+	setModel(id: string): Promise<void> {
+		return this.serial(async () => {
+			const model = this.choices.find((choice) => choice.id === id);
+			if (!model || model.id === this.model.id) return;
+			// Not while something is in flight: a download is paused first, a reply stopped or awaited.
+			const { phase } = this.status;
+			if (phase !== "ready" && phase !== "needs-model" && phase !== "error") return;
+			if ([...this.live.values()].some((chat) => chat.busy)) {
+				throw new Error("A chat is still working. Wait for it to finish, or stop it first.");
+			}
+			this.titling?.abort();
+			await this.stopProcesses();
+			this.model = sized(model);
+			this.settings = { ...this.settings, model: model.id };
+			this.saveSettings();
+			await this.start();
+		});
+	}
+
 	chats(): ChatList {
 		const saved = listChats(this.sessionDir);
 		const savedPaths = new Set(saved.map((chat) => chat.path));
@@ -287,6 +323,20 @@ export class Supervisor {
 			await this.show(chat);
 			return { id: chat.id, messages };
 		});
+	}
+
+	/**
+	 * A saved chat's conversation, read straight from its file so the window can
+	 * show it while the chat's assistant starts. Null when there is nothing to
+	 * read ahead: the chat is live, or its file cannot be read.
+	 */
+	previewChat(key: string): unknown[] | null {
+		if (this.findLive(key) || dirname(key) !== this.sessionDir || !key.endsWith(".jsonl")) return null;
+		try {
+			return readMessages(key);
+		} catch {
+			return null;
+		}
 	}
 
 	deleteChat(key: string): Promise<void> {
@@ -653,7 +703,7 @@ export class Supervisor {
 	}
 
 	private saveSettings(): void {
-		writeFileSync(this.settingsFile, JSON.stringify({ workspace: this.settings.workspace, theme: this.settings.theme, fullAccess: this.settings.fullAccess }, undefined, "\t"));
+		writeFileSync(this.settingsFile, JSON.stringify({ workspace: this.settings.workspace, theme: this.settings.theme, fullAccess: this.settings.fullAccess, model: this.settings.model }, undefined, "\t"));
 		this.options.onSettings(this.settings);
 	}
 
@@ -661,6 +711,12 @@ export class Supervisor {
 		this.status = status;
 		this.options.onStatus(status);
 	}
+}
+
+/** PIDESK_CONTEXT shrinks the context window, to test what happens when it fills up. */
+function sized(model: CatalogModel): CatalogModel {
+	const context = Number(process.env.PIDESK_CONTEXT);
+	return context > 0 ? { ...model, contextWindow: context, maxTokens: Math.min(model.maxTokens, Math.floor(context / 4)) } : model;
 }
 
 function isDirectory(path: string): boolean {

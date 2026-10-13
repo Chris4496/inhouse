@@ -1,8 +1,8 @@
 /** The frame around the conversation: icons, the chat list and the folder picker. */
 
-import { type ReactNode, useEffect, useRef, useState } from "react";
-import type { ChatSummary, Theme } from "../shared/types.ts";
-import { fileName, Logo, Spinner, useSlidingText } from "./components.tsx";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { ChatSummary, ModelChoice, Theme } from "../shared/types.ts";
+import { fileName, formatBytes, Logo, Spinner, useSlidingText } from "./components.tsx";
 import { cn, ghostButton, iconButton, primaryButton } from "./ui.ts";
 
 function Icon({ children, size = 16 }: { children: ReactNode; size?: number }) {
@@ -42,6 +42,11 @@ export const StopIcon = () => (
 export const ChevronIcon = () => (
 	<Icon size={12}>
 		<path d="m4 6 4 4 4-4" />
+	</Icon>
+);
+const CheckIcon = () => (
+	<Icon>
+		<path d="m3.5 8.5 3 3 6-7" />
 	</Icon>
 );
 export const FolderIcon = () => (
@@ -417,9 +422,39 @@ export function Sidebar(props: {
 }
 
 /** The folder the assistant works in, with a menu to switch. */
+/**
+ * Where a menu under a button goes: it drops down when it fits there and opens
+ * upwards when it does not, and scrolls inside itself rather than run past the
+ * edge of the window. `items` is the number of entries, so a menu that fills in
+ * late is measured again.
+ */
+function useMenuPlacement(open: boolean, root: { current: HTMLDivElement | null }, items: number) {
+	const menu = useRef<HTMLDivElement>(null);
+	const [placement, setPlacement] = useState<{ above: boolean; maxHeight: number }>();
+	useLayoutEffect(() => {
+		if (!open) return;
+		const fit = () => {
+			const button = root.current?.getBoundingClientRect();
+			if (!button || !menu.current) return;
+			// 4px between button and menu, 12px kept clear at the window's edge.
+			const below = window.innerHeight - button.bottom - 16;
+			const above = button.top - 16;
+			const needed = menu.current.scrollHeight + 2;
+			const goAbove = needed > below && above > below;
+			setPlacement({ above: goAbove, maxHeight: Math.max(120, goAbove ? above : below) });
+		};
+		fit();
+		window.addEventListener("resize", fit);
+		return () => window.removeEventListener("resize", fit);
+	}, [open, root, items]);
+	return { menu, placement };
+}
+
 export function ProjectPicker(props: { workspace: string; recent: string[]; disabled: boolean }) {
 	const [open, setOpen] = useState(false);
 	const root = useDismiss(open, setOpen);
+
+	const { menu, placement } = useMenuPlacement(open, root, props.recent.length);
 
 	const choose = (action: () => Promise<void>) => {
 		setOpen(false);
@@ -445,7 +480,16 @@ export function ProjectPicker(props: { workspace: string; recent: string[]; disa
 				<ChevronIcon />
 			</button>
 			{open && (
-				<div className="absolute top-[calc(100%+4px)] left-0 z-10 w-[280px] rounded-xl border border-line bg-surface p-1.5 text-fg shadow-card" role="menu">
+				<div
+					className={cn(
+						"absolute left-0 z-10 w-[280px] overflow-y-auto rounded-xl border border-line bg-surface p-1.5 text-fg shadow-card",
+						placement?.above ? "bottom-[calc(100%+4px)]" : "top-[calc(100%+4px)]",
+					)}
+					style={{ maxHeight: placement?.maxHeight }}
+					role="menu"
+					data-testid="project-menu"
+					ref={menu}
+				>
 					<p className="px-2 pt-1 text-[0.78rem] text-muted">The assistant works in this folder</p>
 					<p className="px-2 pb-1 [overflow-wrap:anywhere]">{props.workspace}</p>
 					{others.length > 0 && <hr className="my-1.5 border-line" />}
@@ -462,6 +506,93 @@ export function ProjectPicker(props: { workspace: string; recent: string[]; disa
 					<button type="button" role="menuitem" className={menuItem} onClick={() => choose(() => window.desk.openWorkspace())}>
 						Show in Finder
 					</button>
+				</div>
+			)}
+		</div>
+	);
+}
+
+/**
+ * The model's name under the message box, which opens the list of models this
+ * Mac can run. With only one to offer it is a plain label.
+ */
+export function ModelPicker(props: { name: string; current: string; disabled: boolean; onChoose(id: string): void }) {
+	const [open, setOpen] = useState(false);
+	const [models, setModels] = useState<ModelChoice[]>([]);
+	const root = useDismiss(open, setOpen);
+	const { menu, placement } = useMenuPlacement(open, root, models.length);
+
+	// Asked again each time the menu opens: a model may have been downloaded since.
+	useEffect(() => {
+		let current = true;
+		void window.desk.listModels().then((list) => {
+			if (current) setModels(list);
+		});
+		return () => {
+			current = false;
+		};
+	}, [open, props.current]);
+
+	if (models.length < 2) {
+		return (
+			<span className="truncate px-2" title="This model runs on your Mac">
+				{props.name}
+			</span>
+		);
+	}
+	return (
+		<div className="relative min-w-0" ref={root}>
+			<button
+				type="button"
+				className={cn(ghostButton, "flex max-w-full items-center gap-1.5")}
+				data-testid="model-button"
+				aria-haspopup="menu"
+				aria-expanded={open}
+				disabled={props.disabled}
+				title="This model runs on your Mac. Click to use another one."
+				onClick={() => setOpen((value) => !value)}
+			>
+				<span className="truncate">{props.name}</span>
+				<ChevronIcon />
+			</button>
+			{open && (
+				<div
+					className={cn(
+						"absolute right-0 z-10 w-[280px] overflow-y-auto rounded-xl border border-line bg-surface p-1.5 text-fg shadow-card",
+						placement?.above ? "bottom-[calc(100%+4px)]" : "top-[calc(100%+4px)]",
+					)}
+					style={{ maxHeight: placement?.maxHeight }}
+					role="menu"
+					data-testid="model-menu"
+					ref={menu}
+				>
+					<p className="px-2 pt-1 pb-1.5 text-[0.78rem] text-muted">Models run on this Mac. Switching takes a few seconds.</p>
+					{models.map((model) => {
+						const active = model.id === props.current;
+						return (
+							<button
+								type="button"
+								role="menuitemradio"
+								aria-checked={active}
+								className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-hover"
+								key={model.id}
+								onClick={() => {
+									setOpen(false);
+									if (!active) props.onChoose(model.id);
+								}}
+							>
+								<span className="min-w-0 flex-1">
+									<span className="block truncate">{model.name}</span>
+									{(model.trait || !model.installed) && (
+										<span className="block text-[0.78rem] text-muted">
+											{[model.trait, !model.installed && `${formatBytes(model.downloadBytes)} download`].filter(Boolean).join(" · ")}
+										</span>
+									)}
+								</span>
+								{active && <CheckIcon />}
+							</button>
+						);
+					})}
 				</div>
 			)}
 		</div>

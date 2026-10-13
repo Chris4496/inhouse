@@ -3,6 +3,8 @@
 		{
 			"id": "ling-3.0-tiny-q3",
 			"name": "Ling 3.0 Tiny (compact)",
+			"family": "ling-3.0-tiny",
+			"trait": "Fast",
 			"minRamGb": 8,
 			"contextWindow": 16384,
 			"maxTokens": 4096,
@@ -19,6 +21,8 @@
 		{
 			"id": "ling-3.0-tiny-q4",
 			"name": "Ling 3.0 Tiny",
+			"family": "ling-3.0-tiny",
+			"trait": "Fast",
 			"minRamGb": 16,
 			"contextWindow": 65536,
 			"maxTokens": 8192,
@@ -35,6 +39,7 @@
 		{
 			"id": "ornith-1.5-9b-q4",
 			"name": "Ornith 1.5 9B",
+			"family": "ornith-1.5",
 			"minRamGb": 24,
 			"contextWindow": 32768,
 			"maxTokens": 8192,
@@ -53,6 +58,25 @@
 				"file": "mmproj-Ornith-1.5-9B-BF16.gguf",
 				"size": 921704672,
 				"sha256": "626f9f90627402a6bf4a999111d0fbd69b5fcca7aa8ba089d69e5f10e8858e1d"
+			}
+		},
+		{
+			"id": "sharp-spark-x2.5-4b-q6",
+			"name": "Sharp Spark X2.5 4B",
+			"family": "sharp-spark-x2.5",
+			"trait": "Smart",
+			"optIn": true,
+			"minRamGb": 16,
+			"contextWindow": 65536,
+			"maxTokens": 8192,
+			"reasoning": true,
+			"input": ["text"],
+			"weights": {
+				"repo": "peculiar-ragdoll/Sharp-Spark-X2.5-4B-GGUF",
+				"revision": "e797ddf6a57d9ecfddf68394438d2667ecb42dad",
+				"file": "Sharp-Spark-X2.5-4B-Q6_K_XL.gguf",
+				"size": 3612423424,
+				"sha256": "793e673f34d2dde9674d24d277c25dbf03b89290333835aa31b7ee1d62e20dfc"
 			}
 		}
 	]

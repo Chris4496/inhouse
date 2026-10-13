@@ -1,0 +1,12 @@
+INVOICE INV-1041
+From: Pellham Office Ltd
+To: Harbor Lane Dental
+Invoice date: 2 February 2026
+Due date: 4 March 2026
+
+Description                     Amount
+Printer consumables, January     1,420.00
+Subtotal                        1,420.00
+Sales tax (8%)                  113.60
+Already paid                    249.10
+AMOUNT DUE                      1,284.50

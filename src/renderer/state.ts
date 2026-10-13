@@ -31,7 +31,8 @@ export interface ChatState {
 
 export type ChatAction =
 	| { type: "reset" }
-	| { type: "load"; messages: unknown[] }
+	/** `shown` is what is already on screen for this chat; it stays when it matches the messages. */
+	| { type: "load"; messages: unknown[]; shown?: Item[] }
 	| { type: "user"; text: string; files: string[]; at: number }
 	| { type: "failed"; text: string }
 	| { type: "dialog-answered" }
@@ -255,6 +256,12 @@ export function itemsFromMessages(messages: unknown[]): Item[] {
 	return items;
 }
 
+/** Whether two conversations read the same, whatever ids their items were given. */
+function sameItems(a: Item[], b: Item[]): boolean {
+	const content = (items: Item[]) => JSON.stringify(items.map((item) => ({ ...item, id: undefined })));
+	return a.length === b.length && content(a) === content(b);
+}
+
 function friendlyError(message: string | undefined): string {
 	if (message && /context|too long|exceed/i.test(message)) {
 		return "This conversation is too long for the model. Start a new chat and try again.";
@@ -267,8 +274,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
 	switch (action.type) {
 		case "reset":
 			return initialChat;
-		case "load":
-			return { items: itemsFromMessages(action.messages), busy: false };
+		case "load": {
+			const items = itemsFromMessages(action.messages);
+			return { items: action.shown && sameItems(items, action.shown) ? action.shown : items, busy: false };
+		}
 		case "user":
 			return {
 				...state,

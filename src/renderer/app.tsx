@@ -1,9 +1,9 @@
 import { type DragEvent, type KeyboardEvent, useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { ChatList, ChatSummary, DeskApi, DialogResponse, Settings, Status } from "../shared/types.ts";
-import { ArrowUpIcon, ComposeIcon, FolderIcon, GlobeIcon, PlusIcon, ProjectPicker, Sidebar, SidebarIcon, StopIcon } from "./chrome.tsx";
+import { ArrowUpIcon, ComposeIcon, FolderIcon, GlobeIcon, ModelPicker, PlusIcon, ProjectPicker, Sidebar, SidebarIcon, StopIcon } from "./chrome.tsx";
 import { DialogSheet, fileName, Logo, Markdown, MessageMeta, readableText, Setup, Spinner, Thought, ToolRow, useSlidingText } from "./components.tsx";
-import { type ChatAction, chatsReducer, initialChat } from "./state.ts";
+import { type ChatAction, type ChatState, chatReducer, chatsReducer, initialChat, type Item } from "./state.ts";
 import { button, card, chip, cn, ghostButton, iconButton, primaryButton } from "./ui.ts";
 
 declare global {
@@ -52,7 +52,7 @@ function readCollapsed(): boolean {
 
 function App() {
 	const [status, setStatus] = useState<Status>({ phase: "checking" });
-	const [settings, setSettings] = useState<Settings>({ workspace: "", web: true, theme: "system", fullAccess: false });
+	const [settings, setSettings] = useState<Settings>({ workspace: "", web: true, theme: "system", fullAccess: false, model: "" });
 	const [chats, setChats] = useState<ChatList>({ chats: [], foregroundCwd: "" });
 	const [conversations, dispatchChats] = useReducer(chatsReducer, {});
 	const [draft, setDraft] = useState("");
@@ -62,6 +62,10 @@ function App() {
 	const [fullscreen, setFullscreen] = useState(false);
 	/** Chat the user just clicked, highlighted while its assistant starts. */
 	const [opening, setOpening] = useState<string>();
+	/** The latest chat clicked, so a slower earlier click cannot undo it. */
+	const openingKey = useRef<string>(undefined);
+	/** A saved chat read from disk, shown until its assistant has started. */
+	const [preview, setPreview] = useState<{ key: string; chat: ChatState }>();
 	const scroller = useRef<HTMLDivElement>(null);
 	const input = useRef<HTMLTextAreaElement>(null);
 	const pinned = useRef(true);
@@ -107,7 +111,7 @@ function App() {
 
 	const ready = status.phase === "ready";
 	const chatId = chats.foreground;
-	const chat = (chatId && conversations[chatId]) || initialChat;
+	const chat = preview?.chat ?? ((chatId && conversations[chatId]) || initialChat);
 	// Only one chat replies at a time; the others can be read meanwhile.
 	const busyElsewhere = chats.chats.some((entry) => entry.running && entry.id !== chatId);
 	const dispatch = useCallback(
@@ -163,7 +167,7 @@ function App() {
 	const send = useCallback(
 		async (text: string, attached: string[]) => {
 			const message = text.trim();
-			if (!message || chat.busy || busyElsewhere || !ready || !chatId) return;
+			if (!message || chat.busy || busyElsewhere || !ready || !chatId || preview) return;
 			pinned.current = true;
 			dispatch({ type: "user", text: message, files: attached, at: Date.now() });
 			setDraft("");
@@ -174,7 +178,7 @@ function App() {
 				dispatch({ type: "failed", text: error instanceof Error ? error.message : "The message could not be sent." });
 			}
 		},
-		[chat.busy, busyElsewhere, ready, chatId, dispatch],
+		[chat.busy, busyElsewhere, ready, chatId, preview, dispatch],
 	);
 
 	const addFiles = (paths: string[]) => setFiles((current) => [...new Set([...current, ...paths.filter(Boolean)])]);
@@ -225,14 +229,53 @@ function App() {
 
 	const openChat = async (saved: ChatSummary) => {
 		if (saved.id && saved.id === chatId) return;
-		setOpening(saved.key);
+		const key = saved.key;
+		setOpening(key);
+		openingKey.current = key;
+		// Starting the chat's assistant takes a moment; its conversation is on disk and can be shown at once.
+		let shown: Item[] | undefined;
+		const previewed = saved.id
+			? undefined
+			: window.desk.previewChat(key).then(
+					(messages) => {
+						if (!messages || openingKey.current !== key) return;
+						const loaded = chatReducer(initialChat, { type: "load", messages });
+						shown = loaded.items;
+						pinned.current = true;
+						setPreview({ key, chat: loaded });
+					},
+					() => undefined,
+				);
 		try {
-			const opened = await window.desk.openChat(saved.key);
-			if (opened.messages) dispatchChats({ type: "chat", chatId: opened.id, action: { type: "load", messages: opened.messages } });
+			const opened = await window.desk.openChat(key);
+			await previewed;
+			if (opened.messages) dispatchChats({ type: "chat", chatId: opened.id, action: { type: "load", messages: opened.messages, shown } });
 		} catch (error) {
 			dispatch({ type: "failed", text: error instanceof Error ? error.message : "That chat could not be opened." });
 		} finally {
-			setOpening(undefined);
+			if (openingKey.current === key) {
+				openingKey.current = undefined;
+				setOpening(undefined);
+				setPreview(undefined);
+			}
+		}
+	};
+
+	// Switching restarts the engine and with it every chat, so the one on screen is opened again.
+	const switchModel = async (id: string) => {
+		const current = chats.chats.find((entry) => entry.id === chatId);
+		try {
+			await window.desk.setModel(id);
+		} catch (error) {
+			dispatch({ type: "failed", text: error instanceof Error ? error.message : "The model could not be switched." });
+			return;
+		}
+		if (!current?.path) return;
+		try {
+			const opened = await window.desk.openChat(current.key);
+			if (opened.messages) dispatchChats({ type: "chat", chatId: opened.id, action: { type: "load", messages: opened.messages } });
+		} catch {
+			// The model has to be downloaded first; the chat is still in the list.
 		}
 	};
 
@@ -347,7 +390,7 @@ function App() {
 								data-testid="send"
 								aria-label="Send"
 								title={busyElsewhere ? "Another chat is still working" : "Send"}
-								disabled={!draft.trim() || !ready || busyElsewhere}
+								disabled={!draft.trim() || !ready || busyElsewhere || preview !== undefined}
 								onClick={() => void send(draft, files)}
 							>
 								<ArrowUpIcon />
@@ -381,9 +424,7 @@ function App() {
 					</span>
 				)}
 				</div>
-				<span className="truncate px-2" title="This model runs on your Mac">
-					{modelName}
-				</span>
+				<ModelPicker name={modelName} current={settings.model} disabled={!ready || chat.busy || busyElsewhere} onChoose={(id) => void switchModel(id)} />
 			</div>
 		</div>
 	);

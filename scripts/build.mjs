@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Bundles the main process, preload script, renderer and smoke test into dist/, and compiles the Tailwind stylesheet. */
+/** Bundles the main process, preload script, renderer, smoke test and benchmark into dist/, and compiles the Tailwind stylesheet. */
 
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, rmSync } from "node:fs";
@@ -25,6 +25,7 @@ await Promise.all([
 	build({ ...node, entryPoints: ["src/main/main.ts"], outfile: "dist/main.js" }),
 	build({ ...node, entryPoints: ["src/preload/preload.ts"], outfile: "dist/preload.js" }),
 	build({ ...node, entryPoints: ["src/core/smoke.ts"], outfile: "dist/smoke.js" }),
+	build({ ...node, entryPoints: ["src/core/bench.ts"], outfile: "dist/bench.js" }),
 	build({
 		...shared,
 		platform: "browser",
