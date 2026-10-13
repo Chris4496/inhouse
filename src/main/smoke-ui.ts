@@ -140,8 +140,8 @@ export async function runUiSmoke(window: BrowserWindow, supervisor: Supervisor):
 		const reopened = await page<string>(`document.querySelector("[data-testid=thread]").innerText`);
 		// A saved chat does not record how long the model thought, so compare without the timing.
 		const untimed = (value: string) => value.replace(/Thought for \d+s/g, "Thought").trim();
-		const brand = await page<string>(`document.querySelector("[data-testid=sidebar]").innerText.split("\\n")[0]`);
-		if (brand.trim() !== "π") throw new Error(`Sidebar does not start with the logo: ${brand}`);
+		const brand = await page<boolean>(`!!document.querySelector("[data-testid=sidebar] [data-testid=logo]")`);
+		if (!brand) throw new Error("The sidebar does not show the logo.");
 		if (untimed(reopened) !== untimed(text)) throw new Error(`Reopened chat differs from the original:\n${reopened}`);
 		console.log("[smoke] reopened chat matches the original");
 

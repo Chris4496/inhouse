@@ -73,6 +73,8 @@ Known gaps: a public web address that redirects to a local one is not caught, an
 
 The window is React with Tailwind CSS (v4). Components carry utility classes; `src/renderer/ui.ts` holds the shared class sets for buttons, cards and chips, and `src/renderer/styles.css` holds the colour tokens for light and dark plus the styles for rendered Markdown. `npm run build` compiles the stylesheet with the Tailwind CLI. Tests find elements by `data-testid`, not by class.
 
+The app icon is `build-resources/icon.png`, with `icon.icns` made from it for the bundle. The same mark is drawn in the window by `Logo` in `src/renderer/components.tsx`.
+
 ## Develop
 
 Requirements: Node 22.19+, `uv`, and the Xcode command line tools (for `swiftc`). No other repository is needed.
@@ -104,7 +106,7 @@ User data lives in `~/Library/Application Support/Inhouse`: `models/`, `sessions
 ## Not done yet
 
 - **Signing and notarisation.** The build is unsigned, so it runs on the machine that built it but Gatekeeper blocks it elsewhere. `electron-builder.yml` has hardened runtime and entitlements ready; they are untested because that needs an Apple Developer ID.
-- **Auto-update**, an app icon, Intel Macs, Windows and Linux.
+- **Auto-update**, Intel Macs, Windows and Linux.
 - **The small-model harness plan** in `vendor/pi/AGENTIC-HARNESS-PLAN.md` (task state, artifact store). The app only applies the general profile through pi's existing flags.
 
 ## Licences

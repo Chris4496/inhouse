@@ -150,12 +150,17 @@ export function MessageMeta({ time, text, align }: { time?: number; text: string
 	);
 }
 
-/** The app's mark: the letter pi in the accent colour, as in the greeting. */
+/**
+ * The app's mark: a house whose doorway is a text cursor, as on the app icon
+ * (build-resources/icon.png). The house takes the colour of the text beside it.
+ */
 export function Logo({ className }: { className?: string }) {
 	return (
-		<span aria-hidden="true" className={cn("font-serif leading-none text-accent", className)}>
-			π
-		</span>
+		<svg aria-hidden="true" data-testid="logo" viewBox="225 220 800 800" className={cn("inline-block size-[0.95em] align-[-0.12em]", className)} fill="none" stroke="currentColor" strokeWidth="60">
+			<path d="M268 578 627 296l355 282" strokeLinecap="round" strokeLinejoin="round" />
+			<path d="M323 545v368a40 40 0 0 0 40 40h182M929 545v368a40 40 0 0 1-40 40H707" />
+			<rect x="592" y="682" width="68" height="301" fill="#ea7c53" stroke="none" />
+		</svg>
 	);
 }
 

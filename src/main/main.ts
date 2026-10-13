@@ -179,6 +179,8 @@ if (!app.requestSingleInstanceLock()) {
 	});
 
 	void app.whenReady().then(() => {
+		// The packaged app gets its icon from the bundle; a run from source would show Electron's.
+		if (!app.isPackaged) app.dock?.setIcon(join(app.getAppPath(), "build-resources", "icon.png"));
 		const resources = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "build");
 		supervisor = new Supervisor({
 			runtimeDir: process.env.INHOUSE_RUNTIME ?? join(resources, "runtime"),

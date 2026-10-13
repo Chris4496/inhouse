@@ -386,7 +386,7 @@ export function Sidebar(props: {
 				</button>
 			</div>
 			<div className="flex shrink-0 items-center gap-2.5 px-4 pt-1.5">
-				<Logo className="relative -top-[3px] text-[1.9rem]" />
+				<Logo className="text-[1.45rem]" />
 				<span className="text-[1.2rem] font-semibold tracking-tight">Inhouse</span>
 			</div>
 			<div className="relative min-h-0 flex-1">
