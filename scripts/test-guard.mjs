@@ -18,7 +18,7 @@ const require = createRequire(join(ROOT, "build", "runtime", "agent", "package.j
 const { createJiti } = require("jiti");
 const guard = (await createJiti(import.meta.url).import(join(ROOT, "agent", "extensions", "guard.ts"))).default;
 
-const temp = realpathSync(mkdtempSync(join(tmpdir(), "pi-desk-guard-")));
+const temp = realpathSync(mkdtempSync(join(tmpdir(), "inhouse-guard-")));
 const workspace = join(temp, "shared");
 mkdirSync(workspace);
 writeFileSync(join(workspace, "notes.txt"), "hello");
@@ -26,7 +26,7 @@ writeFileSync(join(temp, "secret.txt"), "secret");
 const accessFile = join(temp, "access.json");
 const setAccess = (access) => writeFileSync(accessFile, JSON.stringify(access));
 setAccess({ roots: [workspace], files: [], web: true });
-process.env.PIDESK_ACCESS_FILE = accessFile;
+process.env.INHOUSE_ACCESS_FILE = accessFile;
 // A stand-in home folder, for the checks of what full access still protects.
 const home = join(temp, "home");
 for (const folder of [".ssh", "Documents", "Library/Keychains", "Library/Mobile Documents"]) mkdirSync(join(home, folder), { recursive: true });
@@ -35,7 +35,7 @@ writeFileSync(join(home, "Documents", "report.txt"), "report");
 process.env.HOME = home;
 
 const ALL_TOOLS = ["read", "ls", "find", "search"];
-const PROMPT = "You are Pi Desk.\n\nTools:\n- read: open a file.\n- search: search the web. One search per step.\n- ls: list a folder.";
+const PROMPT = "You are Inhouse.\n\nTools:\n- read: open a file.\n- search: search the web. One search per step.\n- ls: list a folder.";
 
 function createHarness() {
 	const handlers = {};

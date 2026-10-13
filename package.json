@@ -1,6 +1,6 @@
 {
-	"name": "pi-desk",
-	"productName": "Pi Desk",
+	"name": "inhouse",
+	"productName": "Inhouse",
 	"version": "0.1.0",
 	"description": "A one-install desktop assistant that runs a small language model on your own computer.",
 	"private": true,
@@ -15,7 +15,7 @@
 		"start": "npm run build && electron .",
 		"smoke": "npm run build && node dist/smoke.js",
 		"bench": "npm run build && node dist/bench.js",
-		"smoke:ui": "npm run build && PIDESK_SMOKE=1 electron .",
+		"smoke:ui": "npm run build && INHOUSE_SMOKE=1 electron .",
 		"pack": "npm run build && electron-builder --dir",
 		"dist": "npm run build && electron-builder"
 	},

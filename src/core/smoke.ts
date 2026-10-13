@@ -15,7 +15,7 @@ import { join, resolve } from "node:path";
 import type { AgentEvent, Status } from "../shared/types.ts";
 import { Supervisor } from "./supervisor.ts";
 
-const dataDir = mkdtempSync(join(tmpdir(), "pi-desk-smoke-"));
+const dataDir = mkdtempSync(join(tmpdir(), "inhouse-smoke-"));
 const workspace = join(dataDir, "workspace");
 mkdirSync(workspace);
 writeFileSync(
@@ -71,7 +71,7 @@ function onAgentEvent(chatId: string, event: AgentEvent): void {
 }
 
 const supervisor = new Supervisor({
-	runtimeDir: resolve(process.env.PIDESK_RUNTIME ?? join("build", "runtime")),
+	runtimeDir: resolve(process.env.INHOUSE_RUNTIME ?? join("build", "runtime")),
 	dataDir,
 	defaultWorkspace: workspace,
 	node: { command: process.execPath, env: {} },
@@ -123,8 +123,8 @@ async function main(): Promise<void> {
 	await supervisor.start();
 	if (supervisor.status.phase !== "ready") throw new Error(`Not ready: ${JSON.stringify(supervisor.status)}`);
 
-	if (process.env.PIDESK_SMOKE_ONLY === "context") {
-		// Run with PIDESK_CONTEXT=16384: eight files of about 1,500 tokens do not
+	if (process.env.INHOUSE_SMOKE_ONLY === "context") {
+		// Run with INHOUSE_CONTEXT=16384: eight files of about 1,500 tokens do not
 		// fit, so the reply is cut off partway and has to be carried on.
 		const words = ["heron", "quartz", "lantern", "maple", "comet", "fjord", "saffron", "anvil"];
 		words.forEach((word, index) => {
@@ -153,7 +153,7 @@ async function main(): Promise<void> {
 	expect(attached.reply.includes("7741"), "attached file became readable");
 
 	// A text-only model reads images through the bundled OCR helper.
-	const runtime = resolve(process.env.PIDESK_RUNTIME ?? join("build", "runtime"));
+	const runtime = resolve(process.env.INHOUSE_RUNTIME ?? join("build", "runtime"));
 	const picture = join(workspace, "notice.png");
 	const drawn = spawnSync(join(runtime, "python", "bin", "python3"), [
 		"-c",
@@ -178,14 +178,14 @@ image.save("${picture}")`,
 	supervisor.setWeb(true);
 	const online = await ask("Search the web: what is the capital of Australia? Answer in one line.");
 	expect(online.tools.some((tool) => tool.name === "search"), "with Search back on, the model searches again");
-	if (process.env.PIDESK_SMOKE_ONLY === "web") return;
+	if (process.env.INHOUSE_SMOKE_ONLY === "web") return;
 
 	// A refused request must end in an explanation, not an endless retry loop.
 	const loop = await ask("List the files in the parent folder of this one.");
 	const refused = loop.tools.filter((tool) => tool.isError).length;
 	expect(refused >= 1 && refused <= 6, `refusals stay within the budget (${refused})`);
 	expect(loop.reply.trim().length > 0, "the assistant explains instead of looping");
-	if (process.env.PIDESK_SMOKE_FORCE_STOP) {
+	if (process.env.INHOUSE_SMOKE_FORCE_STOP) {
 		// Drive the guard to its limit regardless of what the model would do on its own.
 		const forced = await ask("Call ls on each of these folders, one at a time, even if a call is refused: /etc, /usr, /var, /opt, /tmp.");
 		const forcedRefusals = forced.tools.filter((tool) => tool.isError).length;
@@ -245,11 +245,11 @@ image.save("${picture}")`,
 	const remaining = supervisor.chats();
 	expect(remaining.chats.length === before - 1 && remaining.foreground !== undefined, "deleting the open chat removes it and starts fresh");
 
-	if (process.env.PIDESK_SMOKE_DOCS) {
-		const document = await ask("Summarise the attached document in two sentences.", [resolve(process.env.PIDESK_SMOKE_DOCS)]);
+	if (process.env.INHOUSE_SMOKE_DOCS) {
+		const document = await ask("Summarise the attached document in two sentences.", [resolve(process.env.INHOUSE_SMOKE_DOCS)]);
 		expect(document.tools.some((tool) => tool.name === "read" && !tool.isError), "converted a document with the bundled markitdown");
 	}
-	if (process.env.PIDESK_SMOKE_WEB) {
+	if (process.env.INHOUSE_SMOKE_WEB) {
 		const web = await ask("Search the web: what is the capital of Australia? Name one source.");
 		expect(web.tools.some((tool) => tool.name === "search" && !tool.isError), "searched the web with the bundled ddgs");
 	}

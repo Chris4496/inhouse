@@ -269,7 +269,7 @@ function HelpButton() {
 				type="button"
 				className={cn(iconButton, "!size-[34px]")}
 				data-testid="help-button"
-				title="How Pi Desk works"
+				title="How Inhouse works"
 				aria-label="Help"
 				aria-haspopup="dialog"
 				onClick={() => setOpen(true)}
@@ -288,7 +288,7 @@ function HelpButton() {
 					>
 						<h2 className="font-serif text-[1.6rem] leading-tight tracking-tight" id="help-title">
 							<Logo className="mr-[0.35em]" />
-							Welcome to Pi Desk
+							Welcome to Inhouse
 						</h2>
 						<p className="mt-1.5 text-muted">An assistant for everyday office work that runs on your own Mac.</p>
 						<dl className="mt-5 flex flex-col gap-3.5">
@@ -387,7 +387,7 @@ export function Sidebar(props: {
 			</div>
 			<div className="flex shrink-0 items-center gap-2.5 px-4 pt-1.5">
 				<Logo className="relative -top-[3px] text-[1.9rem]" />
-				<span className="text-[1.2rem] font-semibold tracking-tight">Pi Desk</span>
+				<span className="text-[1.2rem] font-semibold tracking-tight">Inhouse</span>
 			</div>
 			<div className="relative min-h-0 flex-1">
 			{/* Chats fade out as they scroll up under the name, as the conversation does at its edges. */}

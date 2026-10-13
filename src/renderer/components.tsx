@@ -228,7 +228,7 @@ export function Setup({ status }: { status: Exclude<Status, { phase: "ready" }> 
 				<>
 					<h1 className={setupTitle}>One download and you’re set</h1>
 					<p className="text-muted">
-						Pi Desk runs an AI model on this Mac, so your documents stay with you. It needs to download the model once (
+						Inhouse runs an AI model on this Mac, so your documents stay with you. It needs to download the model once (
 						{formatBytes(status.model.downloadBytes)}).
 					</p>
 					{short && (

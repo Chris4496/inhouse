@@ -13,7 +13,7 @@
  * same thing again, so each request has a budget: after a few refusals the
  * tools are switched off and the model has to answer in words.
  *
- * The app rewrites the access file (PIDESK_ACCESS_FILE) whenever the user
+ * The app rewrites the access file (INHOUSE_ACCESS_FILE) whenever the user
  * attaches a file or changes a setting; it is re-read on every tool call.
  */
 
@@ -99,7 +99,7 @@ const CHANGING_TOOLS = new Set(["write", "delete"]);
 const ALLOWED_TOOLS = new Set([...FILE_TOOLS, "search", "ask"]);
 
 function loadAccess(): Access {
-	const file = process.env.PIDESK_ACCESS_FILE;
+	const file = process.env.INHOUSE_ACCESS_FILE;
 	if (!file) return { roots: [], files: [], web: false, full: false };
 	try {
 		const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<Access>;

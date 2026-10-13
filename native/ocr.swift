@@ -18,7 +18,7 @@ func fail(_ message: String) -> Never {
 
 let arguments = CommandLine.arguments.dropFirst()
 if arguments.contains("--version") {
-	print("tesseract-compatible OCR for Pi Desk (macOS Vision)")
+	print("tesseract-compatible OCR for Inhouse (macOS Vision)")
 	exit(0)
 }
 guard let path = arguments.first(where: { !$0.hasPrefix("-") }) else {

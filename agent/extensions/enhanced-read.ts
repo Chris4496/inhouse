@@ -6,5 +6,5 @@
 import { createEnhancedReadExtension } from "../node_modules/@earendil-works/pi-coding-agent/examples/extensions/enhanced-read.ts";
 
 export default createEnhancedReadExtension({
-	markitdownBin: process.env.PIDESK_MARKITDOWN || undefined,
+	markitdownBin: process.env.INHOUSE_MARKITDOWN || undefined,
 });

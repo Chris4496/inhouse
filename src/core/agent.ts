@@ -128,8 +128,8 @@ export function startAgent(options: AgentOptions): Agent {
 		PI_CODING_AGENT_DIR: agentDir,
 		PI_SKIP_VERSION_CHECK: "1",
 		PI_DDGS_PYTHON: join(pythonBin, "python3"),
-		PIDESK_MARKITDOWN: join(pythonBin, "markitdown"),
-		PIDESK_ACCESS_FILE: options.accessFile,
+		INHOUSE_MARKITDOWN: join(pythonBin, "markitdown"),
+		INHOUSE_ACCESS_FILE: options.accessFile,
 	};
 
 	const log = openSync(options.logFile, "w");

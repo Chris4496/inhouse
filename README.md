@@ -1,17 +1,17 @@
-# Pi Desk
+# Inhouse
 
 A desktop assistant for everyday office work that runs a small language model on your own computer. One install, no accounts, no API keys, no terminal.
 
 It reads documents (PDF, Word, Excel, PowerPoint), compares files, searches the web, and saves what it writes into a folder you choose.
 
-Pi Desk is a shell around pi, an agent harness, in a version tuned for small models. pi's source is included in this repository under `vendor/pi`, and everything pi needs ships inside the app.
+Inhouse is a shell around pi, an agent harness, in a version tuned for small models. pi's source is included in this repository under `vendor/pi`, and everything pi needs ships inside the app.
 
 Status: early. macOS on Apple Silicon only.
 
 ## How it works
 
 ```
-Pi Desk.app
+Inhouse.app
 ├─ Window (React)                 chat list, message box, folder picker, questions
 ├─ Main process (Electron)        owns the lifecycle below
 │   ├─ Supervisor                 src/core/supervisor.ts
@@ -47,7 +47,7 @@ The folder button under the message box picks the folder for new chats. A chat k
 
 ## When a chat fills the model's memory
 
-pi compacts a conversation only between replies, so one reply with many tool steps can fill the context window partway through and stop with "length". The app handles that itself: when a reply is cut for length, it waits for pi's compaction, then asks the model to continue and repeats the user's request, up to three times. `PIDESK_CONTEXT=16384 PIDESK_SMOKE_ONLY=context npm run smoke` reproduces it with a small window.
+pi compacts a conversation only between replies, so one reply with many tool steps can fill the context window partway through and stop with "length". The app handles that itself: when a reply is cut for length, it waits for pi's compaction, then asks the model to continue and repeats the user's request, up to three times. `INHOUSE_CONTEXT=16384 INHOUSE_SMOKE_ONLY=context npm run smoke` reproduces it with a small window.
 
 ## Reading images
 
@@ -58,7 +58,7 @@ The catalog's smaller models cannot see images, so the read tool turns them into
 pi has no permission system, so `agent/extensions/guard.ts` is the boundary:
 
 - Tools are limited to `read`, `grep`, `find`, `ls`, `write`, `delete`, `search` and `ask`. There is no shell.
-- File tools work only inside the shared folder (default `~/Documents/Pi Desk`) and on files the user attached.
+- File tools work only inside the shared folder (default `~/Documents/Inhouse`) and on files the user attached.
 - Replacing an existing file asks the user first.
 - `delete` (`agent/extensions/delete.ts`) moves a file or folder to the Trash, and every delete asks the user first. The shared folder itself, the home folder and the folders directly in it cannot be deleted, and attached files can only be read.
 - Full access (Settings, off by default, confirmed in a system dialog) lets the file tools leave the shared folder. Still refused: reading `~/Library` (except iCloud Drive and other cloud drives), credential folders such as `~/.ssh` and `~/.aws`, and `.env` files; and saving anywhere outside the home folder and external drives, in hidden files or folders, or inside an app bundle. There is still no shell.
@@ -89,17 +89,17 @@ npm start          # run the app
 | --- | --- |
 | `npm run check` | Type-check |
 | `npm run test:guard` | Deterministic tests of the access guard and its limits; no model involved |
-| `npm run smoke` | Headless test of model, agent, tools, guard and chat switching. Add `PIDESK_SMOKE_WEB=1` or `PIDESK_SMOKE_DOCS=<file>` for more |
+| `npm run smoke` | Headless test of model, agent, tools, guard and chat switching. Add `INHOUSE_SMOKE_WEB=1` or `INHOUSE_SMOKE_DOCS=<file>` for more |
 | `npm run bench` | Runs a set of office tasks against the models, checks the answers and times them. See `bench/README.md` |
 | `npm run smoke:ui` | Drives the real window and saves screenshots to `build/smoke` |
 | `npm run pack` | Unpacked app in `release/mac-arm64` |
 | `npm run dist` | DMG in `release/` |
 
-Useful environment variables: `PIDESK_DATA_DIR` and `PIDESK_WORKSPACE` (keep test runs away from real data), `PIDESK_MODEL` (force a catalog model), `PIDESK_THEME` (`light` or `dark`).
+Useful environment variables: `INHOUSE_DATA_DIR` and `INHOUSE_WORKSPACE` (keep test runs away from real data), `INHOUSE_MODEL` (force a catalog model), `INHOUSE_THEME` (`light` or `dark`).
 
 If a model is already in the Hugging Face cache (`~/.cache/huggingface/hub`), the app uses it instead of downloading.
 
-User data lives in `~/Library/Application Support/Pi Desk`: `models/`, `sessions/`, `logs/`, `settings.json`.
+User data lives in `~/Library/Application Support/Inhouse`: `models/`, `sessions/`, `logs/`, `settings.json`.
 
 ## Not done yet
 

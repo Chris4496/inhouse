@@ -5,11 +5,11 @@ import { Supervisor } from "../core/supervisor.ts";
 import type { DialogResponse, Theme } from "../shared/types.ts";
 import { runUiSmoke } from "./smoke-ui.ts";
 
-const SMOKE = Boolean(process.env.PIDESK_SMOKE);
-if (process.env.PIDESK_DATA_DIR) app.setPath("userData", process.env.PIDESK_DATA_DIR);
+const SMOKE = Boolean(process.env.INHOUSE_SMOKE);
+if (process.env.INHOUSE_DATA_DIR) app.setPath("userData", process.env.INHOUSE_DATA_DIR);
 
-// PIDESK_THEME=light|dark overrides the system appearance and the saved choice (for screenshots).
-const FORCED_THEME = process.env.PIDESK_THEME === "light" || process.env.PIDESK_THEME === "dark" ? process.env.PIDESK_THEME : undefined;
+// INHOUSE_THEME=light|dark overrides the system appearance and the saved choice (for screenshots).
+const FORCED_THEME = process.env.INHOUSE_THEME === "light" || process.env.INHOUSE_THEME === "dark" ? process.env.INHOUSE_THEME : undefined;
 
 // Matches --bg in styles.css so the window does not flash while loading or resizing.
 const windowBackground = () => (nativeTheme.shouldUseDarkColors ? "#141413" : "#faf9f6");
@@ -160,8 +160,8 @@ function registerIpc(desk: Supervisor): void {
 	ipcMain.handle("desk:choose-workspace", async () => {
 		if (!window) return;
 		const result = await dialog.showOpenDialog(window, {
-			title: "Choose the folder Pi Desk can use",
-			message: "Pi Desk can read and save files in this folder.",
+			title: "Choose the folder Inhouse can use",
+			message: "Inhouse can read and save files in this folder.",
 			defaultPath: desk.chats().foregroundCwd,
 			properties: ["openDirectory", "createDirectory"],
 		});
@@ -181,9 +181,9 @@ if (!app.requestSingleInstanceLock()) {
 	void app.whenReady().then(() => {
 		const resources = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "build");
 		supervisor = new Supervisor({
-			runtimeDir: process.env.PIDESK_RUNTIME ?? join(resources, "runtime"),
+			runtimeDir: process.env.INHOUSE_RUNTIME ?? join(resources, "runtime"),
 			dataDir: app.getPath("userData"),
-			defaultWorkspace: process.env.PIDESK_WORKSPACE ?? join(app.getPath("documents"), "Pi Desk"),
+			defaultWorkspace: process.env.INHOUSE_WORKSPACE ?? join(app.getPath("documents"), "Inhouse"),
 			node: nodeRuntime(),
 			onStatus: (status) => {
 				// Loading the model is heavy work too.

@@ -1,5 +1,5 @@
-appId: io.github.chris4496.pidesk
-productName: Pi Desk
+appId: io.github.chris4496.inhouse
+productName: Inhouse
 directories:
   output: release
   buildResources: build-resources
@@ -28,4 +28,4 @@ mac:
     - Contents/Resources/runtime/bin/rg
     - Contents/Resources/runtime/bin/tesseract
 dmg:
-  title: Pi Desk
+  title: Inhouse

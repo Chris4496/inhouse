@@ -2,10 +2,10 @@
  * Drives the real window for `npm run smoke:ui` and saves screenshots, so the
  * interface can be checked without clicking through it by hand.
  *
- *   PIDESK_SMOKE=1      wait until ready, send one prompt through the message box
- *   PIDESK_SMOKE=setup  capture the first-run screen only (never starts a download)
- *   PIDESK_SMOKE_OUT    directory for screenshots (default: ./build/smoke)
- *   PIDESK_SMOKE_PROMPT the prompt to send
+ *   INHOUSE_SMOKE=1      wait until ready, send one prompt through the message box
+ *   INHOUSE_SMOKE=setup  capture the first-run screen only (never starts a download)
+ *   INHOUSE_SMOKE_OUT    directory for screenshots (default: ./build/smoke)
+ *   INHOUSE_SMOKE_PROMPT the prompt to send
  */
 
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -13,7 +13,7 @@ import { join, resolve } from "node:path";
 import { app, type BrowserWindow, clipboard } from "electron";
 import type { Supervisor } from "../core/supervisor.ts";
 
-const OUT = resolve(process.env.PIDESK_SMOKE_OUT ?? join("build", "smoke"));
+const OUT = resolve(process.env.INHOUSE_SMOKE_OUT ?? join("build", "smoke"));
 const TIMEOUT_MS = 240_000;
 
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -39,7 +39,7 @@ export async function runUiSmoke(window: BrowserWindow, supervisor: Supervisor):
 	let exitCode = 0;
 	try {
 		await waitFor("the window", () => !window.webContents.isLoading());
-		if (process.env.PIDESK_SMOKE === "setup") {
+		if (process.env.INHOUSE_SMOKE === "setup") {
 			await waitFor("the first-run screen", () => supervisor.status.phase === "needs-model");
 			await capture(window, "setup");
 			return;
@@ -76,7 +76,7 @@ export async function runUiSmoke(window: BrowserWindow, supervisor: Supervisor):
 		if (Math.abs(insets.left - insets.right) > 0.5) throw new Error(`Attach and send buttons are not aligned: ${JSON.stringify(insets)}`);
 		console.log(`[smoke] attach and send buttons are inset equally (${insets.left}px)`);
 
-		const prompt = process.env.PIDESK_SMOKE_PROMPT ?? "List the files in the shared folder, then tell me in one sentence what you can help with.";
+		const prompt = process.env.INHOUSE_SMOKE_PROMPT ?? "List the files in the shared folder, then tell me in one sentence what you can help with.";
 		await page(`(() => {
 			const box = document.querySelector("[data-testid=message-input]");
 			Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(box, ${JSON.stringify(prompt)});

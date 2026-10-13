@@ -1,6 +1,6 @@
 # pi (vendored)
 
-The pi agent harness, as used by Pi Desk. This is a copy of the source, so Pi Desk builds without any other repository and pi can be changed here directly.
+The pi agent harness, as used by Inhouse. This is a copy of the source, so Inhouse builds without any other repository and pi can be changed here directly.
 
 - **Origin:** [Chris4496/pi-slm](https://github.com/Chris4496/pi-slm) at commit `eb88f88d`, a fork of [earendil-works/pi](https://github.com/earendil-works/pi) with changes for small local models (read, grep and edit tools, and the enhanced-read extension).
 - **Licence:** MIT, see `LICENSE`.
@@ -18,7 +18,7 @@ The pi agent harness, as used by Pi Desk. This is a copy of the source, so Pi De
 
 ## Building
 
-`npm run bundle` in the Pi Desk root installs this directory's dependencies, compiles the four packages and installs them into `build/runtime/agent`. It rebuilds when a source file here changes.
+`npm run bundle` in the Inhouse root installs this directory's dependencies, compiles the four packages and installs them into `build/runtime/agent`. It rebuilds when a source file here changes.
 
 `packages/ai` is compiled with `tsgo` directly. Its own `npm run build` first regenerates the model catalogs from live provider APIs, which no longer matches this source.
 

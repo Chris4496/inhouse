@@ -81,11 +81,11 @@ const modelIds = option("models")?.split(",") ?? modelChoices(totalmem()).map((m
 // Everything happens in a throwaway folder, with a home folder of its own so
 // that the delete task fills a pretend Trash instead of the real one. The
 // models are still found where the app and Hugging Face keep them.
-const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-desk-bench-")));
+const root = realpathSync(mkdtempSync(join(tmpdir(), "inhouse-bench-")));
 const workspace = join(root, "workspace");
 const realHome = homedir();
 process.env.HF_HUB_CACHE ??= join(process.env.HF_HOME ?? join(realHome, ".cache", "huggingface"), "hub");
-const appModels = join(realHome, "Library", "Application Support", "Pi Desk", "models");
+const appModels = join(realHome, "Library", "Application Support", "Inhouse", "models");
 process.env.HOME = join(root, "home");
 mkdirSync(join(root, "home", ".Trash"), { recursive: true });
 
@@ -142,9 +142,9 @@ async function benchModel(id: string): Promise<ModelResult> {
 	resetWorkspace();
 
 	let current: Run | undefined;
-	process.env.PIDESK_MODEL = id;
+	process.env.INHOUSE_MODEL = id;
 	const supervisor: Supervisor = new Supervisor({
-		runtimeDir: resolve(process.env.PIDESK_RUNTIME ?? join("build", "runtime")),
+		runtimeDir: resolve(process.env.INHOUSE_RUNTIME ?? join("build", "runtime")),
 		dataDir,
 		defaultWorkspace: workspace,
 		node: { command: process.execPath, env: {} },
@@ -254,7 +254,7 @@ const seconds = (value: number): string => `${value.toFixed(1)}s`;
 
 function report(results: ModelResult[]): string {
 	const ran = results.filter((result) => !result.skipped);
-	const lines = [`# Pi Desk benchmark`, "", `${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC · ${tasks.length} tasks · ${runs} run${runs > 1 ? "s" : ""} each · ${Math.round(totalmem() / 1024 ** 3)} GB of memory`, ""];
+	const lines = [`# Inhouse benchmark`, "", `${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC · ${tasks.length} tasks · ${runs} run${runs > 1 ? "s" : ""} each · ${Math.round(totalmem() / 1024 ** 3)} GB of memory`, ""];
 	for (const result of results.filter((entry) => entry.skipped)) lines.push(`${result.name} was skipped: ${result.skipped}.`, "");
 
 	lines.push("## Summary", "", `| | ${ran.map((result) => result.name).join(" | ")} |`, `| --- | ${ran.map(() => "---").join(" | ")} |`);

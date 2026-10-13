@@ -10,7 +10,7 @@ npm run bench -- --tasks spreadsheet,compare    # only some tasks
 npm run bench -- --suite path/to/another-suite  # a folder with its own tasks.json and workspace/
 ```
 
-A model that is not on disk is skipped; nothing is downloaded. Quit Pi Desk first: a second model in memory slows both.
+A model that is not on disk is skipped; nothing is downloaded. Quit Inhouse first: a second model in memory slows both.
 
 The report is printed and saved to `bench/results/<time>.md`, with every reply in the `.json` beside it. The folder is not committed.
 

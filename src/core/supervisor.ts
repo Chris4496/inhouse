@@ -104,8 +104,8 @@ export class Supervisor {
 		rmSync(this.accessDir, { recursive: true, force: true });
 		mkdirSync(this.accessDir, { recursive: true });
 
-		// PIDESK_MODEL overrides the automatic and the saved choice (for testing other tiers).
-		const override = process.env.PIDESK_MODEL ? getModel(process.env.PIDESK_MODEL) : undefined;
+		// INHOUSE_MODEL overrides the automatic and the saved choice (for testing other tiers).
+		const override = process.env.INHOUSE_MODEL ? getModel(process.env.INHOUSE_MODEL) : undefined;
 		let model = override ?? pickModel(totalmem());
 		this.choices = modelChoices(totalmem());
 		if (!this.choices.includes(model)) this.choices.unshift(model);
@@ -713,9 +713,9 @@ export class Supervisor {
 	}
 }
 
-/** PIDESK_CONTEXT shrinks the context window, to test what happens when it fills up. */
+/** INHOUSE_CONTEXT shrinks the context window, to test what happens when it fills up. */
 function sized(model: CatalogModel): CatalogModel {
-	const context = Number(process.env.PIDESK_CONTEXT);
+	const context = Number(process.env.INHOUSE_CONTEXT);
 	return context > 0 ? { ...model, contextWindow: context, maxTokens: Math.min(model.maxTokens, Math.floor(context / 4)) } : model;
 }
 
