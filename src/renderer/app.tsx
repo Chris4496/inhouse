@@ -146,6 +146,18 @@ function App() {
 	}, [chatId]);
 
 	const empty = chat.items.length === 0;
+	// Stay at the latest message while the conversation's box changes height, as
+	// it does when the strip above it grows to hold a title.
+	useEffect(() => {
+		const element = scroller.current;
+		if (!element) return;
+		const observer = new ResizeObserver(() => {
+			if (pinned.current) element.scrollTop = element.scrollHeight;
+		});
+		observer.observe(element);
+		return () => observer.disconnect();
+	}, [ready, empty]);
+
 	useEffect(() => {
 		const element = input.current;
 		if (!element) return;
