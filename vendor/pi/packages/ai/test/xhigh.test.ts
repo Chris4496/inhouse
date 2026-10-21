@@ -15,10 +15,10 @@ function makeContext(): Context {
 }
 
 describe.skipIf(!process.env.OPENAI_API_KEY)("xhigh reasoning", () => {
-	describe("gpt-5.3-codex (supports xhigh)", () => {
+	describe("codex-max (supports xhigh)", () => {
 		// Note: codex models only support the responses API, not chat completions
 		it("should work with openai-responses", async () => {
-			const model = getModel("openai", "gpt-5.3-codex");
+			const model = getModel("openai", "gpt-5.1-codex-max");
 			const s = stream(model, makeContext(), { reasoningEffort: "xhigh" });
 			let hasThinking = false;
 

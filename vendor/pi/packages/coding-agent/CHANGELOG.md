@@ -17,22 +17,9 @@
 - Added cache-friendly dynamic tool loading for extension tools activated by tool results. Supported Anthropic and OpenAI Responses models load definitions where they become available, preserving the cached prompt prefix. See [Dynamic Tool Loading](docs/extensions.md#dynamic-tool-loading) ([#6474](https://github.com/earendil-works/pi-mono/pull/6474)).
 - Added inherited native `xhigh` and `max` thinking levels for Claude Fable 5 across all generated provider catalogs ([#6490](https://github.com/earendil-works/pi-mono/pull/6490) by [@davidbrai](https://github.com/davidbrai)).
 - Added `Ctrl+X` to copy the last assistant message, or the selected message in `/tree`.
-- Added an `enhanced-read` example extension that overrides `read` so http(s) URLs are fetched, HTML main content is converted to Markdown with Defuddle, common documents (PDF, Word, Excel, PowerPoint, and similar) are converted to Markdown with a bundled or PATH `markitdown` CLI, and directories are listed. See [examples/extensions/enhanced-read.ts](examples/extensions/enhanced-read.ts).
-
-### Changed
-
-- Changed default file exploration to cap file reads at 200 lines or 8KB and include stable line-number metadata for more reliable use with small models. `grep` stays in the tool registry but is off by default.
-- Hinted in the default system prompt that `bash` can run common commands like `ls`, `grep`, `find`, and `cat` when dedicated search tools are off.
-- Flattened the built-in `edit` tool to one `{ path, oldText, newText }` replacement per call so small models do not have to emit an `edits[]` array. Multiple hunks use repeated edit calls. Legacy `edits[]` arguments are still accepted when resuming old sessions.
-- Removed the Pi documentation section from the default coding-agent system prompt.
-- Changed the `enhanced-read` example extension so images are converted to Markdown with `markitdown` and OCR when the current model does not support image input. Vision models still receive the original image. See [examples/extensions/enhanced-read.ts](examples/extensions/enhanced-read.ts).
 
 ### Fixed
 
-- Fixed enhanced-read to preserve downloaded images without an image content type, drain converter output, terminate cancelled converters, and cancel rejected HTTP response bodies.
-- Fixed edit argument preparation to reject multiple legacy replacements instead of silently applying only the first.
-- Fixed extension tests to resolve the current coding-agent source and offline tests to leave saved user credentials untouched.
-- Updated dependencies to address published security advisories.
 - Fixed inherited OpenRouter model context windows to use the top provider's actual context length ([#6481](https://github.com/earendil-works/pi-mono/pull/6481) by [@davidbrai](https://github.com/davidbrai)).
 - Fixed inherited OpenRouter OpenAI-compatible session IDs to use the `x-session-id` header instead of OpenAI-specific session-affinity fields ([#6366](https://github.com/earendil-works/pi/issues/6366)).
 - Fixed `Ctrl+V` to paste clipboard text when the pasteboard does not contain an image.

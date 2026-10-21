@@ -55,7 +55,6 @@ function saveAuthStorage(storage: AuthStorage): void {
  *
  */
 export async function resolveApiKey(provider: string): Promise<string | undefined> {
-	if (process.env.PI_TEST_NO_AUTH === "1") return undefined;
 	const storage = loadAuthStorage();
 	const entry = storage[provider];
 

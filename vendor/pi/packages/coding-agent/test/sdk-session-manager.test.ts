@@ -46,22 +46,6 @@ describe("createAgentSession session manager defaults", () => {
 		session.dispose();
 	});
 
-	it("does not enable grep with the default coding tools", async () => {
-		const model = getModel("anthropic", "claude-sonnet-4-5");
-		expect(model).toBeTruthy();
-
-		const { session } = await createAgentSession({
-			cwd,
-			agentDir,
-			model: model!,
-		});
-
-		expect(session.getActiveToolNames()).toEqual(["read", "bash", "edit", "write"]);
-		expect(session.getAllTools().map((tool) => tool.name)).toContain("grep");
-
-		session.dispose();
-	});
-
 	it("keeps an explicit sessionManager override", async () => {
 		const model = getModel("anthropic", "claude-sonnet-4-5");
 		expect(model).toBeTruthy();

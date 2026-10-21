@@ -34,18 +34,6 @@ function getTextOutput(result: any): string {
 	);
 }
 
-function executeEdit(
-	id: string,
-	args: {
-		path: string;
-		oldText?: string;
-		newText?: string;
-		edits?: Array<{ oldText: string; newText: string }>;
-	},
-) {
-	return editTool.execute(id, args as { path: string; oldText: string; newText: string });
-}
-
 function createTinyBmp1x1Red24bpp(): Buffer {
 	const buffer = Buffer.alloc(58);
 	buffer.write("BM", 0, "ascii");
@@ -85,7 +73,7 @@ describe("Coding Agent Tools", () => {
 
 			const result = await readTool.execute("test-call-1", { path: testFile });
 
-			expect(getTextOutput(result)).toBe("1│Hello, world!\n2│Line 2\n3│Line 3\n\n[Showing lines 1-3 of 3.]");
+			expect(getTextOutput(result)).toBe(content);
 			// No truncation message since file fits within limits
 			expect(getTextOutput(result)).not.toContain("Use offset=");
 			expect(result.details).toBeUndefined();
@@ -105,25 +93,24 @@ describe("Coding Agent Tools", () => {
 			const result = await readTool.execute("test-call-3", { path: testFile });
 			const output = getTextOutput(result);
 
-			expect(output).toContain("1│Line 1");
-			expect(output).toContain("200│Line 200");
-			expect(output).not.toContain("201│Line 201");
-			expect(output).toContain("[Showing lines 1-200 of 2500. Use offset=201 to continue.]");
+			expect(output).toContain("Line 1");
+			expect(output).toContain("Line 2000");
+			expect(output).not.toContain("Line 2001");
+			expect(output).toContain("[Showing lines 1-2000 of 2500. Use offset=2001 to continue.]");
 		});
 
 		it("should truncate when byte limit exceeded", async () => {
 			const testFile = join(testDir, "large-bytes.txt");
-			// Create file that exceeds the read byte limit before reaching 200 lines.
+			// Create file that exceeds 50KB byte limit but has fewer than 2000 lines
 			const lines = Array.from({ length: 500 }, (_, i) => `Line ${i + 1}: ${"x".repeat(200)}`);
 			writeFileSync(testFile, lines.join("\n"));
 
 			const result = await readTool.execute("test-call-4", { path: testFile });
 			const output = getTextOutput(result);
 
-			expect(output).toContain("1│Line 1:");
+			expect(output).toContain("Line 1:");
 			// Should show byte limit message
-			expect(output).toMatch(/\[Showing lines 1-\d+ of 500\. Use offset=\d+ to continue\.\]/);
-			expect(result.details?.truncation?.truncatedBy).toBe("bytes");
+			expect(output).toMatch(/\[Showing lines 1-\d+ of 500 \(.* limit\)\. Use offset=\d+ to continue\.\]/);
 		});
 
 		it("should handle offset parameter", async () => {
@@ -134,10 +121,9 @@ describe("Coding Agent Tools", () => {
 			const result = await readTool.execute("test-call-5", { path: testFile, offset: 51 });
 			const output = getTextOutput(result);
 
-			expect(output).not.toContain("50│Line 50");
-			expect(output).toContain("51│Line 51");
-			expect(output).toContain("100│Line 100");
-			expect(output).toContain("[Showing lines 51-100 of 100.]");
+			expect(output).not.toContain("Line 50");
+			expect(output).toContain("Line 51");
+			expect(output).toContain("Line 100");
 			// No truncation message since file fits within limits
 			expect(output).not.toContain("Use offset=");
 		});
@@ -150,10 +136,10 @@ describe("Coding Agent Tools", () => {
 			const result = await readTool.execute("test-call-6", { path: testFile, limit: 10 });
 			const output = getTextOutput(result);
 
-			expect(output).toContain("1│Line 1");
-			expect(output).toContain("10│Line 10");
-			expect(output).not.toContain("11│Line 11");
-			expect(output).toContain("[Showing lines 1-10 of 100. Use offset=11 to continue.]");
+			expect(output).toContain("Line 1");
+			expect(output).toContain("Line 10");
+			expect(output).not.toContain("Line 11");
+			expect(output).toContain("[90 more lines in file. Use offset=11 to continue.]");
 		});
 
 		it("should handle offset + limit together", async () => {
@@ -168,56 +154,11 @@ describe("Coding Agent Tools", () => {
 			});
 			const output = getTextOutput(result);
 
-			expect(output).not.toContain("40│Line 40");
-			expect(output).toContain("41│Line 41");
-			expect(output).toContain("60│Line 60");
-			expect(output).not.toContain("61│Line 61");
-			expect(output).toContain("[Showing lines 41-60 of 100. Use offset=61 to continue.]");
-		});
-
-		it("should cap oversized limits at 200 lines", async () => {
-			const testFile = join(testDir, "capped-limit.txt");
-			const lines = Array.from({ length: 500 }, (_, i) => `Line ${i + 1}`);
-			writeFileSync(testFile, lines.join("\n"));
-
-			const result = await readTool.execute("test-call-capped-limit", { path: testFile, limit: 500 });
-			const output = getTextOutput(result);
-
-			expect(output).toContain("200│Line 200");
-			expect(output).not.toContain("201│Line 201");
-			expect(output).toContain(
-				"[limit capped at 200 lines. Showing lines 1-200 of 500. Use offset=201 to continue.]",
-			);
-		});
-
-		it("should reject non-positive and non-integer offsets and limits", async () => {
-			const testFile = join(testDir, "invalid-window.txt");
-			writeFileSync(testFile, "Line 1\nLine 2");
-
-			await expect(readTool.execute("test-call-offset-zero", { path: testFile, offset: 0 })).rejects.toThrow(
-				"offset must be a positive integer",
-			);
-			await expect(readTool.execute("test-call-offset-fraction", { path: testFile, offset: 1.5 })).rejects.toThrow(
-				"offset must be a positive integer",
-			);
-			await expect(readTool.execute("test-call-limit-zero", { path: testFile, limit: 0 })).rejects.toThrow(
-				"limit must be a positive integer",
-			);
-		});
-
-		it("should return a marked partial line when one line exceeds the byte limit", async () => {
-			const testFile = join(testDir, "oversized-line.txt");
-			writeFileSync(testFile, "x".repeat(20_000));
-
-			const result = await readTool.execute("test-call-oversized-line", { path: testFile });
-			const output = getTextOutput(result);
-
-			expect(output).toContain("1│xxx");
-			expect(output).toContain("… [line truncated]");
-			expect(output).toContain("Line 1 was truncated.");
-			expect(Buffer.byteLength(output, "utf-8")).toBeLessThan(8_500);
-			expect(result.details?.truncation?.firstLineExceedsLimit).toBe(true);
-			expect(result.details?.truncation?.outputLines).toBe(1);
+			expect(output).not.toContain("Line 40");
+			expect(output).toContain("Line 41");
+			expect(output).toContain("Line 60");
+			expect(output).not.toContain("Line 61");
+			expect(output).toContain("[40 more lines in file. Use offset=61 to continue.]");
 		});
 
 		it("should show error when offset is beyond file length", async () => {
@@ -241,7 +182,7 @@ describe("Coding Agent Tools", () => {
 			expect(result.details?.truncation?.truncated).toBe(true);
 			expect(result.details?.truncation?.truncatedBy).toBe("lines");
 			expect(result.details?.truncation?.totalLines).toBe(2500);
-			expect(result.details?.truncation?.outputLines).toBe(200);
+			expect(result.details?.truncation?.outputLines).toBe(2000);
 		});
 
 		it("should detect image MIME type from file magic (not extension)", async () => {
@@ -324,10 +265,9 @@ describe("Coding Agent Tools", () => {
 			const originalContent = "Hello, world!";
 			writeFileSync(testFile, originalContent);
 
-			const result = await executeEdit("test-call-5", {
+			const result = await editTool.execute("test-call-5", {
 				path: testFile,
-				oldText: "world",
-				newText: "testing",
+				edits: [{ oldText: "world", newText: "testing" }],
 			});
 
 			expect(getTextOutput(result)).toContain("Successfully replaced");
@@ -349,10 +289,9 @@ describe("Coding Agent Tools", () => {
 			writeFileSync(testFile, originalContent);
 
 			await expect(
-				executeEdit("test-call-6", {
+				editTool.execute("test-call-6", {
 					path: testFile,
-					oldText: "nonexistent",
-					newText: "testing",
+					edits: [{ oldText: "nonexistent", newText: "testing" }],
 				}),
 			).rejects.toThrow(/Could not find the exact text/);
 		});
@@ -361,10 +300,9 @@ describe("Coding Agent Tools", () => {
 			const missingFile = join(testDir, "missing.txt");
 
 			await expect(
-				executeEdit("test-call-6b", {
+				editTool.execute("test-call-6b", {
 					path: missingFile,
-					oldText: "hello",
-					newText: "world",
+					edits: [{ oldText: "hello", newText: "world" }],
 				}),
 			).rejects.toThrow(`Could not edit file: ${missingFile}. Error code: ENOENT.`);
 		});
@@ -375,10 +313,9 @@ describe("Coding Agent Tools", () => {
 			writeFileSync(testFile, originalContent);
 
 			await expect(
-				executeEdit("test-call-7", {
+				editTool.execute("test-call-7", {
 					path: testFile,
-					oldText: "foo",
-					newText: "bar",
+					edits: [{ oldText: "foo", newText: "bar" }],
 				}),
 			).rejects.toThrow(/Found 3 occurrences/);
 		});
@@ -387,7 +324,7 @@ describe("Coding Agent Tools", () => {
 			const testFile = join(testDir, "edit-multi.txt");
 			writeFileSync(testFile, "alpha\nbeta\ngamma\ndelta\n");
 
-			const result = await executeEdit("test-call-8", {
+			const result = await editTool.execute("test-call-8", {
 				path: testFile,
 				edits: [
 					{ oldText: "alpha\n", newText: "ALPHA\n" },
@@ -406,7 +343,7 @@ describe("Coding Agent Tools", () => {
 			const lines = Array.from({ length: 600 }, (_, i) => `line ${String(i + 1).padStart(3, "0")}`);
 			writeFileSync(testFile, `${lines.join("\n")}\n`);
 
-			const result = await executeEdit("test-call-8b", {
+			const result = await editTool.execute("test-call-8b", {
 				path: testFile,
 				edits: [
 					{ oldText: "line 100\n", newText: "LINE 100\n" },
@@ -428,7 +365,7 @@ describe("Coding Agent Tools", () => {
 			const testFile = join(testDir, "edit-multi-original.txt");
 			writeFileSync(testFile, "foo\nbar\nbaz\n");
 
-			await executeEdit("test-call-9", {
+			await editTool.execute("test-call-9", {
 				path: testFile,
 				edits: [
 					{ oldText: "foo\n", newText: "foo bar\n" },
@@ -439,35 +376,16 @@ describe("Coding Agent Tools", () => {
 			expect(readFileSync(testFile, "utf-8")).toBe("foo bar\nBAR\nbaz\n");
 		});
 
-		it("should fail when oldText and newText are missing", async () => {
+		it("should fail when edits is empty", async () => {
 			const testFile = join(testDir, "edit-empty-edits.txt");
 			writeFileSync(testFile, "hello\nworld\n");
 
 			await expect(
-				executeEdit("test-call-11", {
+				editTool.execute("test-call-11", {
 					path: testFile,
 					edits: [],
 				}),
-			).rejects.toThrow(/oldText and newText are required/);
-		});
-
-		it("should replace multiple disjoint regions with repeated calls", async () => {
-			const testFile = join(testDir, "edit-repeated.txt");
-			writeFileSync(testFile, "alpha\nbeta\ngamma\ndelta\n");
-
-			await executeEdit("test-call-8c", {
-				path: testFile,
-				oldText: "alpha\n",
-				newText: "ALPHA\n",
-			});
-			const result = await executeEdit("test-call-8d", {
-				path: testFile,
-				oldText: "gamma\n",
-				newText: "GAMMA\n",
-			});
-
-			expect(getTextOutput(result)).toContain("Successfully replaced 1 block(s)");
-			expect(readFileSync(testFile, "utf-8")).toBe("ALPHA\nbeta\nGAMMA\ndelta\n");
+			).rejects.toThrow(/edits must contain at least one replacement/);
 		});
 
 		it("should fail when multi-edit regions overlap", async () => {
@@ -475,7 +393,7 @@ describe("Coding Agent Tools", () => {
 			writeFileSync(testFile, "one\ntwo\nthree\n");
 
 			await expect(
-				executeEdit("test-call-12", {
+				editTool.execute("test-call-12", {
 					path: testFile,
 					edits: [
 						{ oldText: "one\ntwo\n", newText: "ONE\nTWO\n" },
@@ -491,7 +409,7 @@ describe("Coding Agent Tools", () => {
 			writeFileSync(testFile, originalContent);
 
 			await expect(
-				executeEdit("test-call-13", {
+				editTool.execute("test-call-13", {
 					path: testFile,
 					edits: [
 						{ oldText: "alpha\n", newText: "ALPHA\n" },
@@ -509,10 +427,9 @@ describe("Coding Agent Tools", () => {
 			chmodSync(testFile, 0o444);
 
 			await expect(
-				executeEdit("test-call-14", {
+				editTool.execute("test-call-14", {
 					path: testFile,
-					oldText: "hello",
-					newText: "world",
+					edits: [{ oldText: "hello", newText: "world" }],
 				}),
 			).rejects.toThrow(`Could not edit file: ${testFile}. Error code: EACCES.`);
 		});
@@ -531,8 +448,7 @@ describe("Coding Agent Tools", () => {
 			await expect(
 				genericFailureTool.execute("test-call-16", {
 					path: "broken.txt",
-					oldText: "hello",
-					newText: "world",
+					edits: [{ oldText: "hello", newText: "world" }],
 				}),
 			).rejects.toThrow("Could not edit file: broken.txt. Error: disk offline.");
 		});
@@ -888,37 +804,6 @@ describe("Coding Agent Tools", () => {
 			expect(output).not.toContain("match two");
 		});
 
-		it("should cap default output at 20 matches", async () => {
-			const testFile = join(testDir, "default-limit.txt");
-			writeFileSync(testFile, Array.from({ length: 25 }, (_, index) => `match ${index + 1}`).join("\n"));
-
-			const result = await grepTool.execute("test-call-default-grep-limit", {
-				pattern: "match",
-				path: testFile,
-			});
-			const output = getTextOutput(result);
-
-			expect(output).toContain("default-limit.txt:20: match 20");
-			expect(output).not.toContain("default-limit.txt:21: match 21");
-			expect(output).toContain("[20 matches limit reached. Refine pattern]");
-		});
-
-		it("should cap explicit output limits at 20 matches", async () => {
-			const testFile = join(testDir, "capped-grep-limit.txt");
-			writeFileSync(testFile, Array.from({ length: 25 }, (_, index) => `match ${index + 1}`).join("\n"));
-
-			const result = await grepTool.execute("test-call-capped-grep-limit", {
-				pattern: "match",
-				path: testFile,
-				limit: 100,
-			});
-			const output = getTextOutput(result);
-
-			expect(output).toContain("capped-grep-limit.txt:20: match 20");
-			expect(output).not.toContain("capped-grep-limit.txt:21: match 21");
-			expect(output).toContain("[limit capped at 20 matches; refine pattern]");
-		});
-
 		it("should treat flag-like patterns as search text", async () => {
 			const marker = join(testDir, "grep-injection-marker");
 			const payload = join(testDir, "payload.sh");
@@ -1024,10 +909,9 @@ describe("edit tool fuzzy matching", () => {
 		writeFileSync(testFile, "line one   \nline two  \nline three\n");
 
 		// oldText without trailing whitespace should still match
-		const result = await executeEdit("test-fuzzy-1", {
+		const result = await editTool.execute("test-fuzzy-1", {
 			path: testFile,
-			oldText: "line one\nline two\n",
-			newText: "replaced\n",
+			edits: [{ oldText: "line one\nline two\n", newText: "replaced\n" }],
 		});
 
 		expect(getTextOutput(result)).toContain("Successfully replaced");
@@ -1039,10 +923,9 @@ describe("edit tool fuzzy matching", () => {
 		const testFile = join(testDir, "chinese-punctuation.txt");
 		writeFileSync(testFile, "你好，世界\n你好（世界）\n");
 
-		const result = await executeEdit("test-fuzzy-chinese", {
+		const result = await editTool.execute("test-fuzzy-chinese", {
 			path: testFile,
-			oldText: "你好,世界\n你好(世界)\n",
-			newText: "你好，pi\n你好(pi)\n",
+			edits: [{ oldText: "你好,世界\n你好(世界)\n", newText: "你好，pi\n你好(pi)\n" }],
 		});
 
 		expect(getTextOutput(result)).toContain("Successfully replaced");
@@ -1054,10 +937,9 @@ describe("edit tool fuzzy matching", () => {
 		const testFile = join(testDir, "unicode-compatibility.txt");
 		writeFileSync(testFile, "ＡＢＣ１２３\ncafe\u0301\n");
 
-		const result = await executeEdit("test-fuzzy-unicode", {
+		const result = await editTool.execute("test-fuzzy-unicode", {
 			path: testFile,
-			oldText: "ABC123\ncafé\n",
-			newText: "XYZ789\ncoffee\n",
+			edits: [{ oldText: "ABC123\ncafé\n", newText: "XYZ789\ncoffee\n" }],
 		});
 
 		expect(getTextOutput(result)).toContain("Successfully replaced");
@@ -1071,10 +953,9 @@ describe("edit tool fuzzy matching", () => {
 		writeFileSync(testFile, "console.log(\u2018hello\u2019);\n");
 
 		// oldText with ASCII quotes should match
-		const result = await executeEdit("test-fuzzy-2", {
+		const result = await editTool.execute("test-fuzzy-2", {
 			path: testFile,
-			oldText: "console.log('hello');",
-			newText: "console.log('world');",
+			edits: [{ oldText: "console.log('hello');", newText: "console.log('world');" }],
 		});
 
 		expect(getTextOutput(result)).toContain("Successfully replaced");
@@ -1088,10 +969,9 @@ describe("edit tool fuzzy matching", () => {
 		writeFileSync(testFile, "const msg = \u201CHello World\u201D;\n");
 
 		// oldText with ASCII quotes should match
-		const result = await executeEdit("test-fuzzy-3", {
+		const result = await editTool.execute("test-fuzzy-3", {
 			path: testFile,
-			oldText: 'const msg = "Hello World";',
-			newText: 'const msg = "Goodbye";',
+			edits: [{ oldText: 'const msg = "Hello World";', newText: 'const msg = "Goodbye";' }],
 		});
 
 		expect(getTextOutput(result)).toContain("Successfully replaced");
@@ -1105,10 +985,9 @@ describe("edit tool fuzzy matching", () => {
 		writeFileSync(testFile, "range: 1\u20135\nbreak\u2014here\n");
 
 		// oldText with ASCII hyphens should match
-		const result = await executeEdit("test-fuzzy-4", {
+		const result = await editTool.execute("test-fuzzy-4", {
 			path: testFile,
-			oldText: "range: 1-5\nbreak-here",
-			newText: "range: 10-50\nbreak--here",
+			edits: [{ oldText: "range: 1-5\nbreak-here", newText: "range: 10-50\nbreak--here" }],
 		});
 
 		expect(getTextOutput(result)).toContain("Successfully replaced");
@@ -1122,10 +1001,9 @@ describe("edit tool fuzzy matching", () => {
 		writeFileSync(testFile, "hello\u00A0world\n");
 
 		// oldText with regular space should match
-		const result = await executeEdit("test-fuzzy-5", {
+		const result = await editTool.execute("test-fuzzy-5", {
 			path: testFile,
-			oldText: "hello world",
-			newText: "hello universe",
+			edits: [{ oldText: "hello world", newText: "hello universe" }],
 		});
 
 		expect(getTextOutput(result)).toContain("Successfully replaced");
@@ -1138,10 +1016,9 @@ describe("edit tool fuzzy matching", () => {
 		// File has both exact and fuzzy-matchable content
 		writeFileSync(testFile, "const x = 'exact';\nconst y = 'other';\n");
 
-		const result = await executeEdit("test-fuzzy-6", {
+		const result = await editTool.execute("test-fuzzy-6", {
 			path: testFile,
-			oldText: "const x = 'exact';",
-			newText: "const x = 'changed';",
+			edits: [{ oldText: "const x = 'exact';", newText: "const x = 'changed';" }],
 		});
 
 		expect(getTextOutput(result)).toContain("Successfully replaced");
@@ -1154,10 +1031,9 @@ describe("edit tool fuzzy matching", () => {
 		writeFileSync(testFile, "completely different content\n");
 
 		await expect(
-			executeEdit("test-fuzzy-7", {
+			editTool.execute("test-fuzzy-7", {
 				path: testFile,
-				oldText: "this does not exist",
-				newText: "replacement",
+				edits: [{ oldText: "this does not exist", newText: "replacement" }],
 			}),
 		).rejects.toThrow(/Could not find the exact text/);
 	});
@@ -1168,10 +1044,9 @@ describe("edit tool fuzzy matching", () => {
 		writeFileSync(testFile, "hello world   \nhello world\n");
 
 		await expect(
-			executeEdit("test-fuzzy-8", {
+			editTool.execute("test-fuzzy-8", {
 				path: testFile,
-				oldText: "hello world",
-				newText: "replaced",
+				edits: [{ oldText: "hello world", newText: "replaced" }],
 			}),
 		).rejects.toThrow(/Found 2 occurrences/);
 	});
@@ -1180,7 +1055,7 @@ describe("edit tool fuzzy matching", () => {
 		const testFile = join(testDir, "fuzzy-multi.txt");
 		writeFileSync(testFile, "console.log(\u2018hello\u2019);\nhello\u00A0world\n");
 
-		await executeEdit("test-fuzzy-9", {
+		await editTool.execute("test-fuzzy-9", {
 			path: testFile,
 			edits: [
 				{ oldText: "console.log('hello');\n", newText: "console.log('world');\n" },
@@ -1196,10 +1071,9 @@ describe("edit tool fuzzy matching", () => {
 		const originalContent = ["replace me\u0020\u0020\u0020", "after\u0020\u0020\u0020", ""].join("\n");
 		writeFileSync(testFile, originalContent);
 
-		const result = await executeEdit("test-fuzzy-preserve-duplicate-line", {
+		const result = await editTool.execute("test-fuzzy-preserve-duplicate-line", {
 			path: testFile,
-			oldText: "replace me\n",
-			newText: "after\n",
+			edits: [{ oldText: "replace me\n", newText: "after\n" }],
 		});
 
 		const expectedContent = ["after", "after\u0020\u0020\u0020", ""].join("\n");
@@ -1221,7 +1095,7 @@ describe("edit tool fuzzy matching", () => {
 		].join("\n");
 		writeFileSync(testFile, originalContent);
 
-		const result = await executeEdit("test-fuzzy-preserve-multi", {
+		const result = await editTool.execute("test-fuzzy-preserve-multi", {
 			path: testFile,
 			edits: [
 				{ oldText: "first target\nfirst after", newText: "FIRST\nFIRST2" },
@@ -1261,10 +1135,9 @@ describe("edit tool CRLF handling", () => {
 
 		writeFileSync(testFile, "line one\r\nline two\r\nline three\r\n");
 
-		const result = await executeEdit("test-crlf-1", {
+		const result = await editTool.execute("test-crlf-1", {
 			path: testFile,
-			oldText: "line two\n",
-			newText: "replaced line\n",
+			edits: [{ oldText: "line two\n", newText: "replaced line\n" }],
 		});
 
 		expect(getTextOutput(result)).toContain("Successfully replaced");
@@ -1274,10 +1147,9 @@ describe("edit tool CRLF handling", () => {
 		const testFile = join(testDir, "crlf-preserve.txt");
 		writeFileSync(testFile, "first\r\nsecond\r\nthird\r\n");
 
-		await executeEdit("test-crlf-2", {
+		await editTool.execute("test-crlf-2", {
 			path: testFile,
-			oldText: "second\n",
-			newText: "REPLACED\n",
+			edits: [{ oldText: "second\n", newText: "REPLACED\n" }],
 		});
 
 		const content = readFileSync(testFile, "utf-8");
@@ -1288,10 +1160,9 @@ describe("edit tool CRLF handling", () => {
 		const testFile = join(testDir, "lf-preserve.txt");
 		writeFileSync(testFile, "first\nsecond\nthird\n");
 
-		await executeEdit("test-lf-1", {
+		await editTool.execute("test-lf-1", {
 			path: testFile,
-			oldText: "second\n",
-			newText: "REPLACED\n",
+			edits: [{ oldText: "second\n", newText: "REPLACED\n" }],
 		});
 
 		const content = readFileSync(testFile, "utf-8");
@@ -1304,10 +1175,9 @@ describe("edit tool CRLF handling", () => {
 		writeFileSync(testFile, "hello\r\nworld\r\n---\r\nhello\nworld\n");
 
 		await expect(
-			executeEdit("test-crlf-dup", {
+			editTool.execute("test-crlf-dup", {
 				path: testFile,
-				oldText: "hello\nworld\n",
-				newText: "replaced\n",
+				edits: [{ oldText: "hello\nworld\n", newText: "replaced\n" }],
 			}),
 		).rejects.toThrow(/Found 2 occurrences/);
 	});
@@ -1316,10 +1186,9 @@ describe("edit tool CRLF handling", () => {
 		const testFile = join(testDir, "bom-test.txt");
 		writeFileSync(testFile, "\uFEFFfirst\r\nsecond\r\nthird\r\n");
 
-		await executeEdit("test-bom", {
+		await editTool.execute("test-bom", {
 			path: testFile,
-			oldText: "second\n",
-			newText: "REPLACED\n",
+			edits: [{ oldText: "second\n", newText: "REPLACED\n" }],
 		});
 
 		const content = readFileSync(testFile, "utf-8");
@@ -1330,7 +1199,7 @@ describe("edit tool CRLF handling", () => {
 		const testFile = join(testDir, "bom-crlf-multi.txt");
 		writeFileSync(testFile, "\uFEFFfirst\r\nsecond\r\nthird\r\nfourth\r\n");
 
-		await executeEdit("test-crlf-multi", {
+		await editTool.execute("test-crlf-multi", {
 			path: testFile,
 			edits: [
 				{ oldText: "second\n", newText: "SECOND\n" },

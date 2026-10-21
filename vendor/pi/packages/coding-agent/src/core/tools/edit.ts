@@ -30,21 +30,32 @@ type EditRenderState = {
 	callComponent?: EditCallRenderComponent;
 };
 
+const replaceEditSchema = Type.Object(
+	{
+		oldText: Type.String({
+			description:
+				"Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call.",
+		}),
+		newText: Type.String({ description: "Replacement text for this targeted edit." }),
+	},
+	{},
+);
+
 const editSchema = Type.Object(
 	{
 		path: Type.String({ description: "Path to the file to edit (relative or absolute)" }),
-		oldText: Type.String({
+		edits: Type.Array(replaceEditSchema, {
 			description:
-				"Exact unique text to replace. Keep this as small as possible while still unique. Do not pad with large unchanged regions.",
+				"One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead.",
 		}),
-		newText: Type.String({ description: "Replacement text." }),
 	},
 	{},
 );
 
 export type EditToolInput = Static<typeof editSchema>;
-type EditToolRuntimeInput = EditToolInput & {
-	edits?: Edit[];
+type LegacyEditToolInput = EditToolInput & {
+	oldText?: unknown;
+	newText?: unknown;
 };
 
 export interface EditToolDetails {
@@ -80,17 +91,6 @@ export interface EditToolOptions {
 	operations?: EditOperations;
 }
 
-function firstLegacyEdit(edits: unknown): Edit | undefined {
-	if (!Array.isArray(edits) || edits.length === 0) {
-		return undefined;
-	}
-	const first = edits[0] as { oldText?: unknown; newText?: unknown };
-	if (typeof first?.oldText !== "string" || typeof first?.newText !== "string") {
-		return undefined;
-	}
-	return { oldText: first.oldText, newText: first.newText };
-}
-
 function prepareEditArguments(input: unknown): EditToolInput {
 	if (!input || typeof input !== "object") {
 		return input as EditToolInput;
@@ -106,38 +106,22 @@ function prepareEditArguments(input: unknown): EditToolInput {
 		} catch {}
 	}
 
-	if (typeof args.oldText === "string" && typeof args.newText === "string") {
-		return {
-			path: args.path,
-			oldText: args.oldText,
-			newText: args.newText,
-		} as EditToolInput;
+	const legacy = args as LegacyEditToolInput;
+	if (typeof legacy.oldText !== "string" || typeof legacy.newText !== "string") {
+		return args as EditToolInput;
 	}
 
-	if (Array.isArray(args.edits) && args.edits.length > 1) {
-		throw new Error("Edit accepts one replacement per call. Call edit once for each oldText/newText replacement.");
-	}
-
-	const legacyEdit = firstLegacyEdit(args.edits);
-	if (legacyEdit) {
-		return {
-			path: args.path,
-			oldText: legacyEdit.oldText,
-			newText: legacyEdit.newText,
-		} as EditToolInput;
-	}
-
-	return args as EditToolInput;
+	const edits = Array.isArray(legacy.edits) ? [...legacy.edits] : [];
+	edits.push({ oldText: legacy.oldText, newText: legacy.newText });
+	const { oldText: _oldText, newText: _newText, ...rest } = legacy;
+	return { ...rest, edits } as EditToolInput;
 }
 
-function validateEditInput(input: EditToolRuntimeInput): { path: string; edits: Edit[] } {
-	if (Array.isArray(input.edits) && input.edits.length > 0) {
-		return { path: input.path, edits: input.edits };
+function validateEditInput(input: EditToolInput): { path: string; edits: Edit[] } {
+	if (!Array.isArray(input.edits) || input.edits.length === 0) {
+		throw new Error("Edit tool input is invalid. edits must contain at least one replacement.");
 	}
-	if (typeof input.oldText === "string" && typeof input.newText === "string") {
-		return { path: input.path, edits: [{ oldText: input.oldText, newText: input.newText }] };
-	}
-	throw new Error("Edit tool input is invalid. oldText and newText are required.");
+	return { path: input.path, edits: input.edits };
 }
 
 type RenderableEditArgs = {
@@ -309,17 +293,19 @@ export function createEditToolDefinition(
 		name: "edit",
 		label: "edit",
 		description:
-			"Edit a file by replacing one exact unique string. To change multiple places, call edit once per replacement. Keep oldText as small as possible while still unique. Do not pad with large unchanged regions.",
-		promptSnippet: "Make precise file edits with exact text replacement (one replacement per call)",
+			"Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
+		promptSnippet:
+			"Make precise file edits with exact text replacement, including multiple disjoint edits in one call",
 		promptGuidelines: [
-			"Use edit for precise changes (oldText must match exactly)",
-			"When changing multiple separate locations in a file, call edit once per replacement",
-			"Keep oldText as small as possible while still being unique in the file. Do not pad with large unchanged regions.",
+			"Use edit for precise changes (edits[].oldText must match exactly)",
+			"When changing multiple separate locations in one file, use one edit call with multiple entries in edits[] instead of multiple edit calls",
+			"Each edits[].oldText is matched against the original file, not after earlier edits are applied. Do not emit overlapping or nested edits. Merge nearby changes into one edit.",
+			"Keep edits[].oldText as small as possible while still being unique in the file. Do not pad with large unchanged regions.",
 		],
 		parameters: editSchema,
 		renderShell: "self",
 		prepareArguments: prepareEditArguments,
-		async execute(_toolCallId, input: EditToolRuntimeInput, signal?: AbortSignal, _onUpdate?, _ctx?) {
+		async execute(_toolCallId, input: EditToolInput, signal?: AbortSignal, _onUpdate?, _ctx?) {
 			const { path, edits } = validateEditInput(input);
 			const absolutePath = resolveToCwd(path, cwd);
 

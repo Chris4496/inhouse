@@ -50,7 +50,6 @@ type AuthCredential = ApiKeyCredential | OAuthCredentialEntry;
 type AuthStorageData = Record<string, AuthCredential>;
 
 function loadAuthStorage(): AuthStorageData {
-	if (process.env.PI_TEST_NO_AUTH === "1") return {};
 	if (!existsSync(AUTH_PATH)) {
 		return {};
 	}
@@ -127,7 +126,7 @@ export const PI_AGENT_DIR = join(homedir(), ".pi", "agent");
  * Use this for tests that need real OAuth credentials.
  */
 export function getRealAuthStorage(): AuthStorage {
-	return process.env.PI_TEST_NO_AUTH === "1" ? AuthStorage.inMemory() : AuthStorage.create(AUTH_PATH);
+	return AuthStorage.create(AUTH_PATH);
 }
 
 /**

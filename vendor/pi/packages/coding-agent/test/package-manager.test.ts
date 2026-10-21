@@ -72,15 +72,12 @@ describe("DefaultPackageManager", () => {
 	let settingsManager: SettingsManager;
 	let packageManager: DefaultPackageManager;
 	let previousOfflineEnv: string | undefined;
-	let previousHomeEnv: string | undefined;
 
 	beforeEach(() => {
 		previousOfflineEnv = process.env.PI_OFFLINE;
 		delete process.env.PI_OFFLINE;
 		tempDir = join(tmpdir(), `pm-test-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 		mkdirSync(tempDir, { recursive: true });
-		previousHomeEnv = process.env.HOME;
-		process.env.HOME = join(tempDir, "home");
 		agentDir = join(tempDir, "agent");
 		mkdirSync(agentDir, { recursive: true });
 
@@ -97,11 +94,6 @@ describe("DefaultPackageManager", () => {
 			delete process.env.PI_OFFLINE;
 		} else {
 			process.env.PI_OFFLINE = previousOfflineEnv;
-		}
-		if (previousHomeEnv === undefined) {
-			delete process.env.HOME;
-		} else {
-			process.env.HOME = previousHomeEnv;
 		}
 		vi.restoreAllMocks();
 		vi.unstubAllGlobals();

@@ -31,7 +31,6 @@ describe("buildSystemPrompt", () => {
 			const prompt = buildSystemPrompt({
 				toolSnippets: {
 					read: "Read file contents",
-					grep: "Search file contents",
 					bash: "Execute bash commands",
 					edit: "Make surgical edits",
 					write: "Create or overwrite files",
@@ -42,20 +41,21 @@ describe("buildSystemPrompt", () => {
 			});
 
 			expect(prompt).toContain("- read:");
-			expect(prompt).not.toContain("- grep:");
 			expect(prompt).toContain("- bash:");
 			expect(prompt).toContain("- edit:");
 			expect(prompt).toContain("- write:");
 		});
 
-		test("omits pi documentation section", () => {
+		test("instructs models to resolve pi docs and examples under absolute base paths", () => {
 			const prompt = buildSystemPrompt({
 				contextFiles: [],
 				skills: [],
 				cwd: process.cwd(),
 			});
 
-			expect(prompt).not.toContain("Pi documentation");
+			expect(prompt).toContain(
+				"- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory",
+			);
 		});
 	});
 
@@ -109,56 +109,6 @@ describe("buildSystemPrompt", () => {
 			});
 
 			expect(prompt.match(/- Use dynamic_tool for summaries\./g)).toHaveLength(1);
-		});
-
-		test("hints that bash can run common commands when dedicated search tools are off", () => {
-			const prompt = buildSystemPrompt({
-				selectedTools: ["read", "bash", "edit", "write"],
-				toolSnippets: {
-					bash: "Run shell commands (ls, grep, find, cat, and similar when needed)",
-				},
-				contextFiles: [],
-				skills: [],
-				cwd: process.cwd(),
-			});
-
-			expect(prompt).toContain("- bash: Run shell commands (ls, grep, find, cat, and similar when needed)");
-			expect(prompt).toContain("- Use bash for common commands like ls, grep, find, and cat when needed");
-		});
-
-		test("omits the bash exploration hint when dedicated grep is available", () => {
-			const prompt = buildSystemPrompt({
-				selectedTools: ["read", "bash", "grep"],
-				contextFiles: [],
-				skills: [],
-				cwd: process.cwd(),
-			});
-
-			expect(prompt).not.toContain("Use bash for common commands like ls, grep, find, and cat when needed");
-		});
-
-		test("instructs models to search before targeted reads", () => {
-			const prompt = buildSystemPrompt({
-				selectedTools: ["read", "grep"],
-				contextFiles: [],
-				skills: [],
-				cwd: process.cwd(),
-			});
-
-			expect(prompt).toContain(
-				"- Use grep to locate relevant lines before read, then read only the needed window. Read prefixes such as 42│ are line metadata, not file content",
-			);
-		});
-
-		test("omits search-first guidance when grep is unavailable", () => {
-			const prompt = buildSystemPrompt({
-				selectedTools: ["read"],
-				contextFiles: [],
-				skills: [],
-				cwd: process.cwd(),
-			});
-
-			expect(prompt).not.toContain("Use grep to locate relevant lines before read");
 		});
 	});
 });

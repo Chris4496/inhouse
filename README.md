@@ -4,7 +4,7 @@ A desktop assistant for everyday office work that runs a small language model on
 
 It reads documents (PDF, Word, Excel, PowerPoint), compares files, searches the web, and saves what it writes into a folder you choose.
 
-Inhouse is a shell around pi, an agent harness, in a version tuned for small models. pi's source is included in this repository under `vendor/pi`, and everything pi needs ships inside the app.
+Inhouse is a shell around pi, an agent harness, with extensions that tune it for small models. pi's source is included in this repository under `vendor/pi`, unmodified, and everything pi needs ships inside the app.
 
 Status: early. macOS on Apple Silicon only.
 
@@ -17,7 +17,7 @@ Inhouse.app
 │   ├─ Supervisor                 src/core/supervisor.ts
 │   ├─ llama-server               loopback only, random port and key
 │   └─ pi agents, RPC mode        one per live chat, on Electron's own Node
-│        └─ extensions            guard, local-model, ask, enhanced-read, web-search
+│        └─ extensions            guard, local-model, ask, delete, list, grep, enhanced-read, web-search
 └─ Resources/runtime              built by `npm run bundle`
     ├─ agent/                     pi (built from vendor/pi) + extensions
     ├─ llama/                     pinned llama.cpp release
@@ -85,12 +85,13 @@ npm run bundle     # builds build/runtime; needs network; about 560 MB
 npm start          # run the app
 ```
 
-`npm run bundle` compiles pi from `vendor/pi` and rebuilds it when a source file there changes. To change how pi behaves, edit it there; `vendor/pi/README.md` says where the copy came from. Rebuild parts with `--only agent,extensions,llama,python,bin`.
+`npm run bundle` compiles pi from `vendor/pi` and rebuilds it when a source file there changes. `vendor/pi` is an unmodified copy of upstream pi: change how pi behaves with an extension in `agent/extensions/` instead. `vendor/README.md` says which commit the copy is and how to update it. Rebuild parts with `--only agent,extensions,llama,python,bin`.
 
 | Command | What it does |
 | --- | --- |
 | `npm run check` | Type-check |
 | `npm run test:guard` | Deterministic tests of the access guard and its limits; no model involved |
+| `npm run test:tools` | Compares what `read` and `grep` show the model with a saved snapshot; no model involved. `-- --update` rewrites it |
 | `npm run smoke` | Headless test of model, agent, tools, guard and chat switching. Add `INHOUSE_SMOKE_WEB=1` or `INHOUSE_SMOKE_DOCS=<file>` for more |
 | `npm run bench` | Runs a set of office tasks against the models, checks the answers and times them. See `bench/README.md` |
 | `npm run smoke:ui` | Drives the real window and saves screenshots to `build/smoke` |
@@ -107,7 +108,7 @@ User data lives in `~/Library/Application Support/Inhouse`: `models/`, `sessions
 
 - **Signing and notarisation.** The build is unsigned, so it runs on the machine that built it but Gatekeeper blocks it elsewhere. `electron-builder.yml` has hardened runtime and entitlements ready; they are untested because that needs an Apple Developer ID.
 - **Auto-update**, Intel Macs, Windows and Linux.
-- **The small-model harness plan** in `vendor/pi/AGENTIC-HARNESS-PLAN.md` (task state, artifact store). The app only applies the general profile through pi's existing flags.
+- **The small-model harness plan** in `docs/agentic-harness-plan.md` (task state, artifact store). The app only applies the general profile through pi's existing flags.
 
 ## Licences
 

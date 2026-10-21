@@ -172,10 +172,8 @@ function bundleAgent() {
 		)[0];
 		dependencies[packed.name] = `file:${relative(agentDir, join(tarballDir, packed.filename))}`;
 	}
-	// web-search's own dependencies; resolved from the agent's node_modules.
-	const webSearchPackage = JSON.parse(
-		readFileSync(join(PI, "extensions", "web-search", "package.json"), "utf8"),
-	);
+	// What the app's extensions import besides pi; resolved from the agent's node_modules.
+	const extensionsPackage = JSON.parse(readFileSync(join(ROOT, "agent", "extensions", "package.json"), "utf8"));
 	// `overrides` pins the pi packages to the tarballs built here; without it
 	// npm would pull the upstream releases named in the shrinkwrap.
 	writeFileSync(
@@ -184,7 +182,7 @@ function bundleAgent() {
 			{
 				private: true,
 				type: "module",
-				dependencies: { ...dependencies, ...webSearchPackage.dependencies },
+				dependencies: { ...dependencies, ...extensionsPackage.dependencies },
 				overrides: dependencies,
 			},
 			undefined,
@@ -197,12 +195,9 @@ function bundleAgent() {
 
 function bundleExtensions() {
 	const target = freshDir(join(RUNTIME, "agent", "extensions"));
-	cpSync(join(ROOT, "agent", "extensions"), target, { recursive: true });
-	const webSearch = join(target, "web-search");
-	mkdirSync(webSearch);
-	for (const file of ["index.ts", "ddgs_bridge.py"]) {
-		cpSync(join(PI, "extensions", "web-search", file), join(webSearch, file));
-	}
+	const source = join(ROOT, "agent", "extensions");
+	// Its package.json only lists dependencies, which bundleAgent installs.
+	cpSync(source, target, { recursive: true, filter: (path) => path !== join(source, "package.json") });
 }
 
 async function bundleLlama() {
@@ -239,7 +234,7 @@ function bundlePython() {
 	cpSync(realpathSync(join(installDir, distribution)), target, { recursive: true, verbatimSymlinks: true });
 	const python = join(target, "bin", "python3");
 
-	const requirementsFile = join(PI, "requirements.txt");
+	const requirementsFile = join(ROOT, "requirements.txt");
 	run("uv", ["pip", "install", "--python", python, "--break-system-packages", "--link-mode", "copy", "-r", requirementsFile]);
 
 	// Console scripts carry an absolute shebang, so they break once the app is

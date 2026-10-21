@@ -15,8 +15,6 @@
 
 ### Fixed
 
-- Fixed OpenAI Responses to honor `compat.supportsReasoningEffort: false` while preserving reasoning summaries.
-- Updated provider tests for the current model catalogue and kept retired compatibility cases covered by explicit fixtures.
 - Fixed OpenRouter model context windows to use the top provider's actual context length ([#6481](https://github.com/earendil-works/pi-mono/pull/6481) by [@davidbrai](https://github.com/davidbrai)).
 - Fixed the GitHub Copilot `mai-code-1-flash-picker` model to route through the `/responses` endpoint.
 - Fixed Amazon Bedrock requests to use the generic `apiKey` stream option as a Bedrock bearer token.

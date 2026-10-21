@@ -196,12 +196,7 @@ describe("openai-completions tool_choice", () => {
 	});
 
 	it("maps groq qwen3 reasoning levels to default reasoning_effort", async () => {
-		// Keep the retired model's compatibility behavior covered with an explicit fixture.
-		const model: Model<"openai-completions"> = {
-			...getModel("groq", "openai/gpt-oss-20b"),
-			id: "qwen/qwen3-32b",
-			thinkingLevelMap: { minimal: null, low: null, medium: null, high: "default" },
-		};
+		const model = getModel("groq", "qwen/qwen3-32b")!;
 		let payload: unknown;
 
 		await streamSimple(
@@ -257,7 +252,7 @@ describe("openai-completions tool_choice", () => {
 	});
 
 	it("enables tool_stream for supported z.ai models with tools", async () => {
-		const model = getModel("zai", "glm-5.3")!;
+		const model = getModel("zai", "glm-5.1")!;
 		const tools: Tool[] = [
 			{
 				name: "ping",
@@ -294,9 +289,11 @@ describe("openai-completions tool_choice", () => {
 	});
 
 	it("stores z.ai tool_stream support in model compat metadata", () => {
-		for (const id of ["glm-4.7", "glm-5-turbo", "glm-5.2", "glm-5.3"] as const) {
-			expect(getModel("zai", id).compat?.zaiToolStream).toBe(true);
-		}
+		expect(getModel("zai", "glm-5.1")?.compat?.zaiToolStream).toBe(true);
+		expect(getModel("zai", "glm-4.7")?.compat?.zaiToolStream).toBe(true);
+		expect(getModel("zai", "glm-4.7")?.compat?.zaiToolStream).toBe(true);
+		expect(getModel("zai", "glm-5-turbo")?.compat?.zaiToolStream).toBe(true);
+		expect(getModel("zai", "glm-4.5-air")?.compat?.zaiToolStream).toBeUndefined();
 	});
 
 	it("stores z.ai GLM-5.2 effort metadata", () => {
@@ -440,8 +437,7 @@ describe("openai-completions tool_choice", () => {
 	});
 
 	it("omits tool_stream for unsupported z.ai models", async () => {
-		const baseModel = getModel("zai", "glm-4.7");
-		const model = { ...baseModel, compat: { ...baseModel.compat, zaiToolStream: false } };
+		const model = getModel("zai", "glm-4.5-air")!;
 		const tools: Tool[] = [
 			{
 				name: "ping",
@@ -478,7 +474,7 @@ describe("openai-completions tool_choice", () => {
 	});
 
 	it("respects explicit z.ai tool_stream compat override", async () => {
-		const baseModel = getModel("zai", "glm-4.7")!;
+		const baseModel = getModel("zai", "glm-4.5-air")!;
 		const model = {
 			...baseModel,
 			compat: {
@@ -522,7 +518,7 @@ describe("openai-completions tool_choice", () => {
 	});
 
 	it("omits tool_stream when no tools are provided", async () => {
-		const model = getModel("zai", "glm-5.3")!;
+		const model = getModel("zai", "glm-5.1")!;
 		let payload: unknown;
 
 		await streamSimple(
@@ -564,7 +560,7 @@ describe("openai-completions tool_choice", () => {
 			},
 		];
 
-		const model = getModel("zai", "glm-5.3")!;
+		const model = getModel("zai", "glm-5.1")!;
 		const response = await streamSimple(
 			model,
 			{
@@ -1354,7 +1350,7 @@ describe("openai-completions tool_choice", () => {
 	});
 
 	it("sends max_tokens for OpenCode completions models", async () => {
-		const cases = [getModel("opencode-go", "kimi-k2.6")!, getModel("opencode", "kimi-k2.6")!] as const;
+		const cases = [getModel("opencode-go", "kimi-k2.6")!, getModel("opencode", "grok-build-0.1")!] as const;
 
 		for (const model of cases) {
 			let payload: unknown;
@@ -1380,8 +1376,8 @@ describe("openai-completions tool_choice", () => {
 		}
 	});
 
-	it("omits reasoning effort for OpenCode Kimi K2.6", async () => {
-		const model = getModel("opencode", "kimi-k2.6")!;
+	it("omits reasoning effort for OpenCode Grok Build", async () => {
+		const model = getModel("opencode", "grok-build-0.1")!;
 		let payload: unknown;
 
 		await streamSimple(

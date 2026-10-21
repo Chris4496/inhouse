@@ -28,10 +28,11 @@ async function testAbortSignal<TApi extends Api>(llm: Model<TApi>, options: Stre
 	const controller = new AbortController();
 	const response = await stream(llm, context, { ...options, signal: controller.signal });
 	for await (const event of response) {
-		if (!abortFired && (event.type === "text_delta" || event.type === "thinking_delta")) {
+		if (abortFired) return;
+		if (event.type === "text_delta" || event.type === "thinking_delta") {
 			text += event.delta;
 		}
-		if (!abortFired && text.length >= 50) {
+		if (text.length >= 50) {
 			controller.abort();
 			abortFired = true;
 		}
@@ -153,7 +154,7 @@ describe("AI Providers Abort Tests", () => {
 	});
 
 	describe.skipIf(!process.env.ANTHROPIC_OAUTH_TOKEN)("Anthropic Provider Abort", () => {
-		const llm = getModel("anthropic", "claude-opus-4-5-20251101");
+		const llm = getModel("anthropic", "claude-opus-4-1-20250805");
 
 		it("should abort mid-stream", { retry: 3 }, async () => {
 			await testAbortSignal(llm, { thinkingEnabled: true, thinkingBudgetTokens: 2048 });
@@ -249,7 +250,7 @@ describe("AI Providers Abort Tests", () => {
 	});
 
 	describe.skipIf(!process.env.KIMI_API_KEY)("Kimi For Coding Provider Abort", () => {
-		const llm = getModel("kimi-coding", "kimi-for-coding");
+		const llm = getModel("kimi-coding", "kimi-k2-thinking");
 
 		it("should abort mid-stream", { retry: 3 }, async () => {
 			await testAbortSignal(llm);

@@ -15,20 +15,12 @@ import type { ToolDefinition, ToolRenderResultOptions } from "../extensions/type
 import { resolveReadPathAsync, resolveToCwd } from "./path-utils.ts";
 import { getTextOutput, renderToolPath, replaceTabs, str } from "./render-utils.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
-import { formatSize, type TruncationResult, truncateHead } from "./truncate.ts";
-
-const READ_MAX_LINES = 200;
-const READ_MAX_BYTES = 8 * 1024;
+import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, type TruncationResult, truncateHead } from "./truncate.ts";
 
 const readSchema = Type.Object({
 	path: Type.String({ description: "Path to the file to read (relative or absolute)" }),
-	offset: Type.Optional(Type.Integer({ minimum: 1, description: "Line number to start reading from (1-indexed)" })),
-	limit: Type.Optional(
-		Type.Integer({
-			minimum: 1,
-			description: `Maximum number of lines to read (values above ${READ_MAX_LINES} are capped)`,
-		}),
-	),
+	offset: Type.Optional(Type.Number({ description: "Line number to start reading from (1-indexed)" })),
+	limit: Type.Optional(Type.Number({ description: "Maximum number of lines to read" })),
 });
 
 export type ReadToolInput = Static<typeof readSchema>;
@@ -75,7 +67,7 @@ type ReadRenderArgs = { path?: string; file_path?: string; offset?: number; limi
 function formatReadLineRange(args: ReadRenderArgs | undefined, theme: Theme): string {
 	if (args?.offset === undefined && args?.limit === undefined) return "";
 	const startLine = args.offset ?? 1;
-	const endLine = args.limit !== undefined ? startLine + Math.min(args.limit, READ_MAX_LINES) - 1 : "";
+	const endLine = args.limit !== undefined ? startLine + args.limit - 1 : "";
 	return theme.fg("warning", `:${startLine}${endLine ? `-${endLine}` : ""}`);
 }
 
@@ -90,17 +82,6 @@ function trimTrailingEmptyLines(lines: string[]): string[] {
 		end--;
 	}
 	return lines.slice(0, end);
-}
-
-function truncateStartToBytes(value: string, maxBytes: number): string {
-	const buffer = Buffer.from(value, "utf-8");
-	if (buffer.length <= maxBytes) return value;
-
-	let end = maxBytes;
-	while (end > 0 && (buffer[end] & 0xc0) === 0x80) {
-		end--;
-	}
-	return buffer.subarray(0, end).toString("utf-8");
 }
 
 function getNonVisionImageNote(model: Model<Api> | undefined): string | undefined {
@@ -209,11 +190,11 @@ function formatReadResult(
 	const truncation = result.details?.truncation;
 	if (truncation?.truncated) {
 		if (truncation.firstLineExceedsLimit) {
-			text += `\n${theme.fg("warning", `[First line truncated to fit ${formatSize(truncation.maxBytes ?? READ_MAX_BYTES)} limit]`)}`;
+			text += `\n${theme.fg("warning", `[First line exceeds ${formatSize(truncation.maxBytes ?? DEFAULT_MAX_BYTES)} limit]`)}`;
 		} else if (truncation.truncatedBy === "lines") {
-			text += `\n${theme.fg("warning", `[Truncated: showing ${truncation.outputLines} of ${truncation.totalLines} lines (${truncation.maxLines ?? READ_MAX_LINES} line limit)]`)}`;
+			text += `\n${theme.fg("warning", `[Truncated: showing ${truncation.outputLines} of ${truncation.totalLines} lines (${truncation.maxLines ?? DEFAULT_MAX_LINES} line limit)]`)}`;
 		} else {
-			text += `\n${theme.fg("warning", `[Truncated: ${truncation.outputLines} lines shown (${formatSize(truncation.maxBytes ?? READ_MAX_BYTES)} limit)]`)}`;
+			text += `\n${theme.fg("warning", `[Truncated: ${truncation.outputLines} lines shown (${formatSize(truncation.maxBytes ?? DEFAULT_MAX_BYTES)} limit)]`)}`;
 		}
 	}
 	return text;
@@ -228,7 +209,7 @@ export function createReadToolDefinition(
 	return {
 		name: "read",
 		label: "read",
-		description: `Read a file. Supports text files and images (jpg, png, gif, webp, bmp). Text output is capped at ${READ_MAX_LINES} lines or ${READ_MAX_BYTES / 1024}KB and prefixed with 1-based line numbers. Use offset/limit to read a targeted window.`,
+		description: `Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.`,
 		promptSnippet: "Read file contents",
 		promptGuidelines: ["Use read to examine files instead of cat or sed."],
 		parameters: readSchema,
@@ -286,72 +267,50 @@ export function createReadToolDefinition(
 								const textContent = buffer.toString("utf-8");
 								const allLines = textContent.split("\n");
 								const totalFileLines = allLines.length;
-								if (offset !== undefined && (!Number.isInteger(offset) || offset < 1)) {
-									throw new Error("offset must be a positive integer");
-								}
-								if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
-									throw new Error("limit must be a positive integer");
-								}
-
 								// Apply offset if specified. Convert from 1-indexed input to 0-indexed array access.
-								const startLine = offset !== undefined ? offset - 1 : 0;
+								const startLine = offset ? Math.max(0, offset - 1) : 0;
 								const startLineDisplay = startLine + 1;
 								// Check if offset is out of bounds.
 								if (startLine >= allLines.length) {
 									throw new Error(`Offset ${offset} is beyond end of file (${allLines.length} lines total)`);
 								}
-
-								let selectedLines: string[];
-								let limitWasCapped = false;
+								let selectedContent: string;
+								let userLimitedLines: number | undefined;
+								// If limit is specified by the user, honor it first. Otherwise truncateHead decides.
 								if (limit !== undefined) {
-									const effectiveLimit = Math.min(limit, READ_MAX_LINES);
-									limitWasCapped = limit > READ_MAX_LINES;
-									selectedLines = allLines.slice(startLine, startLine + effectiveLimit);
+									const endLine = Math.min(startLine + limit, allLines.length);
+									selectedContent = allLines.slice(startLine, endLine).join("\n");
+									userLimitedLines = endLine - startLine;
 								} else {
-									selectedLines = allLines.slice(startLine);
+									selectedContent = allLines.slice(startLine).join("\n");
 								}
-
-								const numberedContent = selectedLines
-									.map((line, index) => `${startLineDisplay + index}│${line}`)
-									.join("\n");
-								let truncation = truncateHead(numberedContent, {
-									maxLines: READ_MAX_LINES,
-									maxBytes: READ_MAX_BYTES,
-								});
-								let displayedContent = truncation.content;
+								// Apply truncation, respecting both line and byte limits.
+								const truncation = truncateHead(selectedContent);
+								let outputText: string;
 								if (truncation.firstLineExceedsLimit) {
-									const prefix = `${startLineDisplay}│`;
-									const marker = "… [line truncated]";
-									const availableBytes = Math.max(
-										0,
-										READ_MAX_BYTES - Buffer.byteLength(prefix + marker, "utf-8"),
-									);
-									displayedContent = `${prefix}${truncateStartToBytes(allLines[startLine], availableBytes)}${marker}`;
-									truncation = {
-										...truncation,
-										content: displayedContent,
-										outputLines: 1,
-										outputBytes: Buffer.byteLength(displayedContent, "utf-8"),
-									};
-								}
-
-								const displayedLines = truncation.outputLines;
-								const endLineDisplay = startLineDisplay + displayedLines - 1;
-								const notices: string[] = [];
-								if (limitWasCapped) {
-									notices.push(`limit capped at ${READ_MAX_LINES} lines.`);
-								}
-								if (truncation.firstLineExceedsLimit) {
-									notices.push(`Line ${startLineDisplay} was truncated.`);
-								}
-								let rangeNotice = `Showing lines ${startLineDisplay}-${endLineDisplay} of ${totalFileLines}.`;
-								if (endLineDisplay < totalFileLines) {
-									rangeNotice += ` Use offset=${endLineDisplay + 1} to continue.`;
-								}
-								notices.push(rangeNotice);
-								const outputText = `${displayedContent}\n\n[${notices.join(" ")}]`;
-								if (truncation.truncated) {
+									// First line alone exceeds the byte limit. Point the model at a bash fallback.
+									const firstLineSize = formatSize(Buffer.byteLength(allLines[startLine], "utf-8"));
+									outputText = `[Line ${startLineDisplay} is ${firstLineSize}, exceeds ${formatSize(DEFAULT_MAX_BYTES)} limit. Use bash: sed -n '${startLineDisplay}p' ${path} | head -c ${DEFAULT_MAX_BYTES}]`;
 									details = { truncation };
+								} else if (truncation.truncated) {
+									// Truncation occurred. Build an actionable continuation notice.
+									const endLineDisplay = startLineDisplay + truncation.outputLines - 1;
+									const nextOffset = endLineDisplay + 1;
+									outputText = truncation.content;
+									if (truncation.truncatedBy === "lines") {
+										outputText += `\n\n[Showing lines ${startLineDisplay}-${endLineDisplay} of ${totalFileLines}. Use offset=${nextOffset} to continue.]`;
+									} else {
+										outputText += `\n\n[Showing lines ${startLineDisplay}-${endLineDisplay} of ${totalFileLines} (${formatSize(DEFAULT_MAX_BYTES)} limit). Use offset=${nextOffset} to continue.]`;
+									}
+									details = { truncation };
+								} else if (userLimitedLines !== undefined && startLine + userLimitedLines < allLines.length) {
+									// User-specified limit stopped early, but the file still has more content.
+									const remaining = allLines.length - (startLine + userLimitedLines);
+									const nextOffset = startLine + userLimitedLines + 1;
+									outputText = `${truncation.content}\n\n[${remaining} more lines in file. Use offset=${nextOffset} to continue.]`;
+								} else {
+									// No truncation and no remaining user-limited content.
+									outputText = truncation.content;
 								}
 								content = [{ type: "text", text: outputText }];
 							}

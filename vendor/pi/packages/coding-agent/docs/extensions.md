@@ -1909,17 +1909,21 @@ async execute(toolCallId, params) {
 
 **Argument preparation:** `prepareArguments(args)` is optional. If defined, it runs before schema validation and before `execute()`. Use it to mimic an older accepted input shape when pi resumes an older session whose stored tool call arguments no longer match the current schema. Return the object you want validated against `parameters`. Keep the public schema strict. Do not add deprecated compatibility fields to `parameters` just to keep old resumed sessions working.
 
-Example: an older session may contain an `edit` tool call with `edits: [{ oldText, newText }]`, while the current schema only accepts top-level `oldText` and `newText`.
+Example: an older session may contain an `edit` tool call with top-level `oldText` and `newText`, while the current schema only accepts `edits: [{ oldText, newText }]`.
 
 ```typescript
 pi.registerTool({
   name: "edit",
   label: "Edit",
-  description: "Edit a file by replacing one exact unique string",
+  description: "Edit a single file using exact text replacement",
   parameters: Type.Object({
     path: Type.String(),
-    oldText: Type.String(),
-    newText: Type.String(),
+    edits: Type.Array(
+      Type.Object({
+        oldText: Type.String(),
+        newText: Type.String(),
+      }),
+    ),
   }),
   prepareArguments(args) {
     if (!args || typeof args !== "object") return args;
@@ -1931,25 +1935,19 @@ pi.registerTool({
       newText?: unknown;
     };
 
-    if (typeof input.oldText === "string" && typeof input.newText === "string") {
-      return { path: input.path, oldText: input.oldText, newText: input.newText };
-    }
-
-    const first = input.edits?.[0];
-    if (!first || typeof first.oldText !== "string" || typeof first.newText !== "string") {
+    if (typeof input.oldText !== "string" || typeof input.newText !== "string") {
       return args;
     }
 
     return {
-      path: input.path,
-      oldText: first.oldText,
-      newText: first.newText,
+      ...input,
+      edits: [...(input.edits ?? []), { oldText: input.oldText, newText: input.newText }],
     };
   },
   async execute(toolCallId, params, signal, onUpdate, ctx) {
     // params now matches the current schema
     return {
-      content: [{ type: "text", text: `Replacing text in ${params.path}` }],
+      content: [{ type: "text", text: `Applying ${params.edits.length} edit block(s)` }],
       details: {},
     };
   },
@@ -1971,7 +1969,7 @@ Alternatively, use `--no-builtin-tools` to start without any built-in tools whil
 pi --no-builtin-tools -e ./my-extension.ts
 ```
 
-See [examples/extensions/tool-override.ts](../examples/extensions/tool-override.ts) for a complete example that overrides `read` with logging and access control, and [examples/extensions/enhanced-read.ts](../examples/extensions/enhanced-read.ts) for an override that fetches http(s) URLs, converts HTML main content to Markdown with Defuddle, converts common documents (PDF, Word, Excel, PowerPoint, and similar) to Markdown with a bundled or PATH `markitdown` CLI, converts images with markitdown and OCR when the current model does not support image input, and lists directories through `read`.
+See [examples/extensions/tool-override.ts](../examples/extensions/tool-override.ts) for a complete example that overrides `read` with logging and access control.
 
 **Rendering:** Built-in renderer inheritance is resolved per slot. Execution override and rendering override are independent. If your override omits `renderCall`, the built-in `renderCall` is used. If your override omits `renderResult`, the built-in `renderResult` is used. If your override omits both, the built-in renderer is used automatically (syntax highlighting, diffs, etc.). This lets you wrap built-in tools for logging or access control without reimplementing the UI.
 
@@ -2820,7 +2818,6 @@ All examples in [examples/extensions/](../examples/extensions/).
 | `structured-output.ts` | Final structured-output tool with `terminate: true` | `registerTool`, terminating tool results |
 | `truncated-tool.ts` | Output truncation example | `registerTool`, `truncateHead` |
 | `tool-override.ts` | Override built-in read tool | `registerTool` (same name as built-in) |
-| `enhanced-read.ts` | Fetch http(s) URLs, convert HTML to Defuddle Markdown, convert common documents with `markitdown`, convert images with markitdown and OCR when the model lacks image input, and list directories through `read` | `registerTool` (same name as built-in), `createReadToolDefinition`, `createLsToolDefinition` |
 | **Commands** |||
 | `pirate.ts` | Modify system prompt per-turn | `registerCommand`, `before_agent_start` |
 | `summarize.ts` | Conversation summary command | `registerCommand`, `ui.custom` |

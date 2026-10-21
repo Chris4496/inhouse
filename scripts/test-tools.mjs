@@ -1,0 +1,169 @@
+#!/usr/bin/env node
+/**
+ * Checks what the model sees from `read` and `grep`: their descriptions and
+ * parameters, and their output on a fixed set of files. The output is compared
+ * with test-tools.snapshot.json, so a pi update that changes line numbers,
+ * caps or notices shows up as a diff instead of a quieter model.
+ *
+ *   npm run test:tools               (needs build/runtime)
+ *   npm run test:tools -- --update   rewrite the snapshot after a deliberate change
+ *
+ * The tools are loaded the way the app loads them: the app's extensions first,
+ * pi's own tool when no extension replaces it.
+ */
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const RUNTIME = join(ROOT, "build", "runtime");
+const SNAPSHOT = join(ROOT, "scripts", "test-tools.snapshot.json");
+const update = process.argv.includes("--update");
+
+const temp = realpathSync(mkdtempSync(join(tmpdir(), "inhouse-tools-")));
+const workspace = join(temp, "workspace");
+mkdirSync(join(workspace, "folder", "inner"), { recursive: true });
+
+// The same surroundings the app gives pi: its own rg and markitdown, no downloads.
+process.env.PATH = [join(RUNTIME, "bin"), "/usr/bin", "/bin"].join(":");
+process.env.PI_CODING_AGENT_DIR = join(temp, "agent");
+process.env.PI_OFFLINE = "1";
+process.env.INHOUSE_MARKITDOWN = join(RUNTIME, "python", "bin", "markitdown");
+
+// Fixtures.
+const write = (path, text) => writeFileSync(join(workspace, path), text);
+write("short.txt", "alpha\nbeta\ngamma\n");
+write("long.txt", Array.from({ length: 500 }, (_, index) => `line ${index + 1}`).join("\n"));
+write("wide.txt", `${"x".repeat(20_000)}\nsecond line\n`);
+write("heavy.txt", Array.from({ length: 150 }, (_, index) => `${String(index + 1).padStart(3, "0")} ${"word ".repeat(19)}`).join("\n"));
+write("needles.txt", Array.from({ length: 40 }, (_, index) => `needle ${index + 1} ${"hay ".repeat(150)}`).join("\n"));
+write("folder/a.txt", "a\n");
+write("folder/inner/b.txt", "b\n");
+// A 1x1 PNG.
+writeFileSync(
+	join(workspace, "pixel.png"),
+	Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==", "base64"),
+);
+const python = join(RUNTIME, "python", "bin", "python3");
+const sheet = spawnSync(
+	python,
+	[
+		"-c",
+		"import openpyxl,sys\nbook=openpyxl.Workbook()\nsheet=book.active\nsheet.title='Sales'\nsheet.append(['Region','Month','Amount'])\nfor i in range(1,301): sheet.append([['North','South','East','West'][i%4], f'M{i%12+1}', i*10])\nbook.save(sys.argv[1])",
+		join(workspace, "sales.xlsx"),
+	],
+	{ encoding: "utf8" },
+);
+assert.equal(sheet.status, 0, sheet.stderr);
+
+// Load the tools.
+const require = createRequire(join(RUNTIME, "agent", "package.json"));
+const { createJiti } = require("jiti");
+const jiti = createJiti(import.meta.url);
+const pi = await import(join(RUNTIME, "agent", "node_modules", "@earendil-works", "pi-coding-agent", "dist", "index.js"));
+
+const registered = new Map();
+const fakePi = {
+	registerTool: (tool) => registered.set(tool.name, tool),
+	on: () => {},
+	registerCommand: () => {},
+	registerFlag: () => {},
+	getFlag: () => undefined,
+};
+for (const file of ["enhanced-read.ts", "grep.ts"]) {
+	const path = join(RUNTIME, "agent", "extensions", file);
+	if (existsSync(path)) (await jiti.import(path, { default: true }))(fakePi);
+}
+const tools = {
+	read: registered.get("read") ?? pi.createReadToolDefinition(workspace),
+	grep: registered.get("grep") ?? pi.createGrepToolDefinition(workspace),
+};
+
+const textModel = { id: "text", input: ["text"] };
+const visionModel = { id: "vision", input: ["text", "image"] };
+
+const clean = (value) => JSON.parse(JSON.stringify(value ?? null).replaceAll(temp, "<tmp>"));
+
+async function call(name, args, model = textModel) {
+	const ctx = { cwd: workspace, model };
+	try {
+		const tool = tools[name];
+		const prepared = tool.prepareArguments ? tool.prepareArguments(args) : args;
+		const result = await tool.execute("call", prepared, undefined, undefined, ctx);
+		return clean({
+			content: result.content.map((block) => (block.type === "image" ? { type: "image", mimeType: block.mimeType } : block)),
+			details: result.details,
+		});
+	} catch (error) {
+		return clean({ error: error instanceof Error ? error.message : String(error) });
+	}
+}
+
+const describe = (tool) =>
+	clean({
+		name: tool.name,
+		description: tool.description,
+		promptSnippet: tool.promptSnippet,
+		promptGuidelines: tool.promptGuidelines,
+		parameters: tool.parameters,
+	});
+
+const cases = {
+	"read: a short file": () => call("read", { path: "short.txt" }),
+	"read: a long file is cut at 200 lines": () => call("read", { path: "long.txt" }),
+	"read: a window near the end": () => call("read", { path: "long.txt", offset: 450 }),
+	"read: a limit above 200 is capped": () => call("read", { path: "long.txt", limit: 300 }),
+	"read: a small window": () => call("read", { path: "long.txt", offset: 100, limit: 5 }),
+	"read: an offset past the end": () => call("read", { path: "long.txt", offset: 600 }),
+	"read: a line longer than 8 KB": () => call("read", { path: "wide.txt" }),
+	"read: 8 KB comes before 200 lines": () => call("read", { path: "heavy.txt" }),
+	"read: file_path is accepted for path": () => call("read", { file_path: "short.txt" }),
+	"read: a folder is listed": () => call("read", { path: "folder" }),
+	"read: a missing file": () => call("read", { path: "missing.txt" }),
+	"read: an image for a model that can see": () => call("read", { path: "pixel.png" }, visionModel),
+	"read: a spreadsheet is converted": () => call("read", { path: "sales.xlsx" }),
+	"read: a window of a converted spreadsheet": () => call("read", { path: "sales.xlsx", offset: 250, limit: 10 }),
+	"grep: 20 matches by default": () => call("grep", { pattern: "line 1", path: "long.txt" }),
+	"grep: a smaller limit": () => call("grep", { pattern: "line", path: "long.txt", limit: 5 }),
+	"grep: a limit above 20 is capped": () => call("grep", { pattern: "line", path: "long.txt", limit: 100 }),
+	"grep: context lines": () => call("grep", { pattern: "^line 250$", path: "long.txt", context: 2 }),
+	"grep: output is cut at 8 KB": () => call("grep", { pattern: "needle", path: "needles.txt" }),
+	"grep: a folder": () => call("grep", { pattern: "^[ab]$", path: "folder" }),
+	"grep: no matches": () => call("grep", { pattern: "nothing-here", path: "short.txt" }),
+};
+
+const actual = { tools: { read: describe(tools.read), grep: describe(tools.grep) }, results: {} };
+for (const [name, run] of Object.entries(cases)) actual.results[name] = await run();
+rmSync(temp, { recursive: true, force: true });
+
+if (update || !existsSync(SNAPSHOT)) {
+	writeFileSync(SNAPSHOT, `${JSON.stringify(actual, undefined, "\t")}\n`);
+	console.log(`Snapshot written: ${SNAPSHOT}`);
+	process.exit(0);
+}
+
+const expected = JSON.parse(readFileSync(SNAPSHOT, "utf8"));
+let failed = 0;
+const check = (label, a, b) => {
+	try {
+		assert.deepEqual(a, b);
+		console.log(`PASS ${label}`);
+	} catch (error) {
+		failed++;
+		console.log(`FAIL ${label}\n${error.message.split("\n").slice(0, 40).join("\n")}\n`);
+	}
+};
+for (const name of ["read", "grep"]) check(`${name}: description and parameters`, actual.tools[name], expected.tools[name]);
+for (const name of Object.keys(cases)) check(name, actual.results[name], expected.results[name]);
+for (const name of Object.keys(expected.results)) if (!(name in cases)) check(name, undefined, expected.results[name]);
+
+if (failed) {
+	console.log(`\n${failed} check${failed > 1 ? "s" : ""} differ from the snapshot.`);
+	process.exit(1);
+}
+console.log("\nTool tests passed.");

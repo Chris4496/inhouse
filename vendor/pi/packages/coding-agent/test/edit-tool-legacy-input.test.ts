@@ -18,14 +18,13 @@ afterEach(async () => {
 });
 
 describe("edit tool prepareArguments", () => {
-	it("advertises a single oldText/newText replacement in the public schema", () => {
+	it("keeps legacy fields out of the public schema", () => {
 		const definition = createEditToolDefinition(process.cwd());
-		expect(definition.parameters.properties).toHaveProperty("oldText");
-		expect(definition.parameters.properties).toHaveProperty("newText");
-		expect(definition.parameters.properties).not.toHaveProperty("edits");
+		expect(definition.parameters.properties).not.toHaveProperty("oldText");
+		expect(definition.parameters.properties).not.toHaveProperty("newText");
 	});
 
-	it("passes through top-level oldText/newText", () => {
+	it("folds top-level oldText/newText into edits", () => {
 		const definition = createEditToolDefinition(process.cwd());
 		const prepared = definition.prepareArguments!({
 			path: "file.txt",
@@ -34,12 +33,11 @@ describe("edit tool prepareArguments", () => {
 		});
 		expect(prepared).toEqual({
 			path: "file.txt",
-			oldText: "before",
-			newText: "after",
+			edits: [{ oldText: "before", newText: "after" }],
 		});
 	});
 
-	it("prefers top-level oldText/newText over legacy edits", () => {
+	it("appends legacy replacement to existing edits", () => {
 		const definition = createEditToolDefinition(process.cwd());
 		const prepared = definition.prepareArguments!({
 			path: "file.txt",
@@ -49,37 +47,22 @@ describe("edit tool prepareArguments", () => {
 		});
 		expect(prepared).toEqual({
 			path: "file.txt",
-			oldText: "c",
-			newText: "d",
-		});
-	});
-
-	it("flattens a single legacy edits[] entry", () => {
-		const definition = createEditToolDefinition(process.cwd());
-		const prepared = definition.prepareArguments!({
-			path: "file.txt",
-			edits: [{ oldText: "a", newText: "b" }],
-		});
-		expect(prepared).toEqual({
-			path: "file.txt",
-			oldText: "a",
-			newText: "b",
-		});
-	});
-
-	it.each([false, true])(
-		"rejects multiple legacy replacements instead of silently dropping them (JSON: %s)",
-		(json) => {
-			const edits = [
+			edits: [
 				{ oldText: "a", newText: "b" },
 				{ oldText: "c", newText: "d" },
-			];
-			const definition = createEditToolDefinition(process.cwd());
-			expect(() =>
-				definition.prepareArguments!({ path: "file.txt", edits: json ? JSON.stringify(edits) : edits }),
-			).toThrow(/one replacement per call/i);
-		},
-	);
+			],
+		});
+	});
+
+	it("passes through valid input unchanged", () => {
+		const definition = createEditToolDefinition(process.cwd());
+		const input = {
+			path: "file.txt",
+			edits: [{ oldText: "a", newText: "b" }],
+		};
+		const prepared = definition.prepareArguments!(input);
+		expect(prepared).toBe(input);
+	});
 
 	it("passes through non-object input unchanged", () => {
 		const definition = createEditToolDefinition(process.cwd());
@@ -107,7 +90,7 @@ describe("edit tool prepareArguments", () => {
 });
 
 describe("edit tool stringified edits", () => {
-	it("parses edits from a JSON string and flattens the first replacement", () => {
+	it("parses edits from a JSON string", () => {
 		const definition = createEditToolDefinition(process.cwd());
 		const prepared = definition.prepareArguments!({
 			path: "file.txt",
@@ -115,8 +98,7 @@ describe("edit tool stringified edits", () => {
 		});
 		expect(prepared).toEqual({
 			path: "file.txt",
-			oldText: "a",
-			newText: "b",
+			edits: [{ oldText: "a", newText: "b" }],
 		});
 	});
 

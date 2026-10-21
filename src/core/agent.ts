@@ -98,7 +98,7 @@ export function startAgent(options: AgentOptions): Agent {
 	mkdirSync(sessionDir, { recursive: true });
 	writeAgentConfig(agentDir, options);
 
-	const extensions = ["guard.ts", "local-model.ts", "ask.ts", "delete.ts", "list.ts", "enhanced-read.ts", "web-search/index.ts"];
+	const extensions = ["guard.ts", "local-model.ts", "ask.ts", "delete.ts", "list.ts", "grep.ts", "enhanced-read.ts", "web-search/index.ts"];
 	const args = [
 		join(agentRoot, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "rpc-entry.js"),
 		"--provider", PROVIDER,
