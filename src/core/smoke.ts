@@ -125,7 +125,8 @@ async function main(): Promise<void> {
 
 	if (process.env.INHOUSE_SMOKE_ONLY === "context") {
 		// Run with INHOUSE_CONTEXT=16384: eight files of about 1,500 tokens do not
-		// fit, so the reply is cut off partway and has to be carried on.
+		// fit. pi compacts between tool steps; if the reply is still cut off
+		// partway, the app carries it on.
 		const words = ["heron", "quartz", "lantern", "maple", "comet", "fjord", "saffron", "anvil"];
 		words.forEach((word, index) => {
 			const filler = Array.from({ length: 110 }, (_, line) => `Entry ${line + 1}: routine status, nothing unusual to report today.`);
@@ -135,7 +136,7 @@ async function main(): Promise<void> {
 		const long = await ask("Read part-1.txt through part-8.txt, one file at a time. Each contains one code word. When you have read all eight, list the eight code words.");
 		const found = words.filter((word) => long.reply.toLowerCase().includes(word)).length;
 		console.log(`  cuts=${overflow.cuts} compactions=${overflow.compactions} gaveUp=${overflow.gaveUp} wordsFound=${found}/8 reads=${long.tools.filter((tool) => tool.name === "read").length}`);
-		expect(overflow.cuts >= 1, "the scenario really ran out of room");
+		expect(overflow.cuts + overflow.compactions >= 1, "the scenario really ran out of room");
 		expect(overflow.gaveUp === 0 && long.reply.trim().length > 0, "the reply was carried on to an answer without the user stepping in");
 		expect(found >= 6, `the final answer lists the code words (${found} of 8)`);
 		return;

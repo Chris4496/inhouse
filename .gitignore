@@ -6,5 +6,7 @@ node_modules/
 /bench/results/
 # Build output of the vendored pi packages.
 /vendor/pi/packages/*/dist/
+# Copied from vendor/pi-ai-model-data by the bundle script.
+/vendor/pi/packages/ai/src/providers/data/
 .DS_Store
 *.log

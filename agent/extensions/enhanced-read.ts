@@ -39,6 +39,7 @@ import {
 	createReadToolDefinition,
 	type ExtensionAPI,
 	type ExtensionContext,
+	type ExtensionToolContext,
 	type ReadToolDetails,
 	type ReadToolInput,
 	truncateHead,
@@ -537,7 +538,7 @@ async function readLocalFile(
 	params: ReadToolInput,
 	signal: AbortSignal | undefined,
 	onUpdate: AgentToolUpdateCallback<ReadToolDetails | undefined> | undefined,
-	ctx: ExtensionContext,
+	ctx: ExtensionToolContext,
 ): Promise<AgentToolResult<ReadToolDetails | undefined>> {
 	if (signal?.aborted) throw new Error("Operation aborted");
 	await access(filePath, constants.R_OK);
@@ -578,7 +579,7 @@ async function convertDocumentAndRead(
 	params: ReadToolInput,
 	signal: AbortSignal | undefined,
 	onUpdate: AgentToolUpdateCallback<ReadToolDetails | undefined> | undefined,
-	ctx: ExtensionContext,
+	ctx: ExtensionToolContext,
 	getMarkitdownCommand: MarkitdownCommand,
 ): Promise<AgentToolResult<ReadToolDetails | undefined>> {
 	const info = await stat(inputPath);
@@ -619,7 +620,7 @@ async function convertImageAndRead(
 	params: ReadToolInput,
 	signal: AbortSignal | undefined,
 	onUpdate: AgentToolUpdateCallback<ReadToolDetails | undefined> | undefined,
-	ctx: ExtensionContext,
+	ctx: ExtensionToolContext,
 	getMarkitdownCommand: MarkitdownCommand,
 ): Promise<AgentToolResult<ReadToolDetails | undefined>> {
 	const info = await stat(inputPath);
@@ -700,7 +701,7 @@ async function readHttpUrl(
 	params: ReadToolInput,
 	signal: AbortSignal | undefined,
 	onUpdate: AgentToolUpdateCallback<ReadToolDetails | undefined> | undefined,
-	ctx: ExtensionContext,
+	ctx: ExtensionToolContext,
 	getMarkitdownCommand: MarkitdownCommand,
 ): Promise<AgentToolResult<ReadToolDetails | undefined>> {
 	const url = parseHttpUrl(params.path);

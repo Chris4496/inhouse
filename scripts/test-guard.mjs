@@ -64,7 +64,11 @@ function createHarness() {
 	return {
 		state,
 		ctx,
-		start: (systemPrompt = PROMPT) => handlers.before_agent_start({ type: "before_agent_start", systemPrompt }, ctx),
+		start: (systemPrompt = PROMPT) =>
+			handlers.before_agent_start({ type: "before_agent_start", messageType: "user", prompt: "", systemPrompt }, ctx),
+		// A run that an extension message starts, not the user.
+		startCustom: (systemPrompt = PROMPT) =>
+			handlers.before_agent_start({ type: "before_agent_start", messageType: "custom", message: {}, systemPrompt }, ctx),
 		call: (toolName, input) => handlers.tool_call({ type: "tool_call", toolName, input }, ctx),
 	};
 }
@@ -265,6 +269,17 @@ const tests = {
 		const over = await guarded.call("read", { path: "notes.txt", offset: 99 });
 		assert.ok(over.block && over.reason.includes("switched off"));
 		assert.deepEqual(guarded.state.activeTools, []);
+	},
+
+	async "a run an extension starts keeps the request's budget"() {
+		const guarded = createHarness();
+		guarded.start();
+		for (let i = 0; i < 25; i++) assert.equal(await guarded.call("read", { path: "notes.txt", offset: i + 1 }), undefined);
+		guarded.startCustom();
+		const over = await guarded.call("read", { path: "notes.txt", offset: 99 });
+		assert.ok(over?.block, "the 26th call is still refused");
+		guarded.start();
+		assert.equal(await guarded.call("read", { path: "notes.txt", offset: 99 }), undefined, "the user's next message starts afresh");
 	},
 };
 

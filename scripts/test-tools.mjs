@@ -1,12 +1,17 @@
 #!/usr/bin/env node
 /**
  * Checks what the model sees from `read` and `grep`: their descriptions and
- * parameters, and their output on a fixed set of files. The output is compared
- * with test-tools.snapshot.json, so a pi update that changes line numbers,
- * caps or notices shows up as a diff instead of a quieter model.
+ * parameters, and their output on a fixed set of files. Also the end of the
+ * system prompt, where pi puts the date and the working folder. All of it is
+ * compared with test-tools.snapshot.json, so a pi update that changes line
+ * numbers, caps, notices or the prompt shows up as a diff instead of a quieter
+ * model.
  *
  *   npm run test:tools               (needs build/runtime)
  *   npm run test:tools -- --update   rewrite the snapshot after a deliberate change
+ *
+ * INHOUSE_RUNTIME points it at another build/runtime, to take a snapshot from
+ * an older pi.
  *
  * The tools are loaded the way the app loads them: the app's extensions first,
  * pi's own tool when no extension replaces it.
@@ -21,7 +26,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const RUNTIME = join(ROOT, "build", "runtime");
+const RUNTIME = resolve(process.env.INHOUSE_RUNTIME ?? join(ROOT, "build", "runtime"));
 const SNAPSHOT = join(ROOT, "scripts", "test-tools.snapshot.json");
 const update = process.argv.includes("--update");
 
@@ -65,7 +70,8 @@ assert.equal(sheet.status, 0, sheet.stderr);
 const require = createRequire(join(RUNTIME, "agent", "package.json"));
 const { createJiti } = require("jiti");
 const jiti = createJiti(import.meta.url);
-const pi = await import(join(RUNTIME, "agent", "node_modules", "@earendil-works", "pi-coding-agent", "dist", "index.js"));
+const piDist = join(RUNTIME, "agent", "node_modules", "@earendil-works", "pi-coding-agent", "dist");
+const pi = await import(join(piDist, "index.js"));
 
 const registered = new Map();
 const fakePi = {
@@ -137,7 +143,16 @@ const cases = {
 	"grep: no matches": () => call("grep", { pattern: "nothing-here", path: "short.txt" }),
 };
 
-const actual = { tools: { read: describe(tools.read), grep: describe(tools.grep) }, results: {} };
+// The system prompt as pi builds it around the app's own, then as the app's extension ends it.
+const { buildSystemPrompt } = await import(join(piDist, "core", "system-prompt.js"));
+const promptEndPath = join(RUNTIME, "agent", "extensions", "prompt-end.ts");
+const endPrompt = existsSync(promptEndPath) ? (await jiti.import(promptEndPath)).endPrompt : (prompt) => prompt;
+const prompt = endPrompt(
+	buildSystemPrompt({ customPrompt: "You are Inhouse.\n\nRules:\n- Be brief.\n", cwd: workspace, selectedTools: ["read", "grep"] }),
+	workspace,
+).replace(/\d{4}-\d{2}-\d{2}/g, "<date>");
+
+const actual = { prompt: clean(prompt), tools: { read: describe(tools.read), grep: describe(tools.grep) }, results: {} };
 for (const [name, run] of Object.entries(cases)) actual.results[name] = await run();
 rmSync(temp, { recursive: true, force: true });
 
@@ -158,6 +173,7 @@ const check = (label, a, b) => {
 		console.log(`FAIL ${label}\n${error.message.split("\n").slice(0, 40).join("\n")}\n`);
 	}
 };
+check("system prompt ends with the date and the folder", actual.prompt, expected.prompt);
 for (const name of ["read", "grep"]) check(`${name}: description and parameters`, actual.tools[name], expected.tools[name]);
 for (const name of Object.keys(cases)) check(name, actual.results[name], expected.results[name]);
 for (const name of Object.keys(expected.results)) if (!(name in cases)) check(name, undefined, expected.results[name]);

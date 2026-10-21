@@ -180,9 +180,13 @@ export default function (pi: ExtensionAPI) {
 	// runs before the request is assembled; by "agent_start" the tool list for
 	// the first step is already fixed.
 	pi.on("before_agent_start", (event, ctx) => {
-		calls = 0;
-		refusals = 0;
-		seen = new Map();
+		// pi also starts runs for extension messages; only the user's own message
+		// starts a new request with a fresh budget.
+		if (event.messageType === "user") {
+			calls = 0;
+			refusals = 0;
+			seen = new Map();
+		}
 		allTools ??= pi.getActiveTools();
 
 		const access = loadAccess();

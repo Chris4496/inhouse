@@ -1,34 +1,11 @@
-/**
- * Radius (pi-messages gateway) provider wiring.
- *
- * The main Radius provider is a built-in OAuth provider in pi-ai; models are
- * dynamic, cached on the stored OAuth credential (`gatewayConfig`) and
- * injected via the OAuth provider's `modifyModels` hook, so startup, /reload,
- * and registry refreshes work without network access. The catalog refreshes
- * on login and on every token refresh.
- *
- * Additional gateways (e.g. a local dev gateway) can be declared in
- * models.json with `"oauth": "radius"`; each entry is an independent Radius
- * instance with its own credentials and catalog.
- */
-
-import { createRadiusOAuthProvider, registerOAuthProvider } from "@earendil-works/pi-ai/oauth";
+import { DEFAULT_RADIUS_GATEWAY, normalizeRadiusGatewayUrl } from "@earendil-works/pi-ai/providers/radius-config";
 
 export const RADIUS_PROVIDER_ID = "radius";
+export const ENV_RADIUS_GATEWAY = "PI_RADIUS_GATEWAY";
+/** MCP endpoint of the gateway the built-in Radius provider signs in to. */
+export const RADIUS_MCP_URL = `${normalizeRadiusGatewayUrl(DEFAULT_RADIUS_GATEWAY)}/mcp`;
 
-/**
- * Register a Radius-style OAuth provider for a custom gateway declared in
- * models.json (`"oauth": "radius"`). Runs on every models.json load so the
- * registration survives `resetOAuthProviders()` during registry refreshes.
- */
-export function registerCustomRadiusOAuthProvider(id: string, name: string | undefined, gateway: string): void {
-	registerOAuthProvider(
-		createRadiusOAuthProvider({
-			id,
-			name: name ?? id,
-			// Tolerate an API base URL: the gateway root is what the OAuth and
-			// config discovery endpoints hang off.
-			gateway: gateway.replace(/\/v1\/?$/u, ""),
-		}),
-	);
+/** Radius gateway origin, honoring the `PI_RADIUS_GATEWAY` override. */
+export function getRadiusGatewayUrl(): string {
+	return normalizeRadiusGatewayUrl(process.env[ENV_RADIUS_GATEWAY] ?? DEFAULT_RADIUS_GATEWAY);
 }

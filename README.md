@@ -47,7 +47,7 @@ The folder button under the message box picks the folder for new chats. A chat k
 
 ## When a chat fills the model's memory
 
-pi compacts a conversation only between replies, so one reply with many tool steps can fill the context window partway through and stop with "length". The app handles that itself: when a reply is cut for length, it waits for pi's compaction, then asks the model to continue and repeats the user's request, up to three times. `INHOUSE_CONTEXT=16384 INHOUSE_SMOKE_ONLY=context npm run smoke` reproduces it with a small window.
+pi compacts a conversation when it nears the context window, between replies and between the tool steps of one reply. A single step can still fill the window and stop the reply with "length". The app handles that itself: when a reply is cut for length, it waits for pi's compaction, then asks the model to continue and repeats the user's request, up to three times. `INHOUSE_CONTEXT=16384 INHOUSE_SMOKE_ONLY=context npm run smoke` runs a reply that outgrows a small window.
 
 ## Reading images
 

@@ -57,7 +57,16 @@ const TOOLS = [
 		sha256: "3750b2e93f37e0c692657da574d7019a101c0084da05a790c83fd335bad973e4",
 	},
 ];
-const PI_PACKAGES = ["ai", "tui", "agent", "coding-agent"];
+/** The pi packages the app runs, in build order: each comes after the ones it depends on. */
+const PI_PACKAGES = ["tui", "telemetry", "codemode", "mcp", "ai", "agent", "coding-agent"];
+const PI_BUILD_SCRIPTS = {
+	// `build` first regenerates the model catalogs from live provider APIs,
+	// which no longer matches the source. Compile what is here.
+	ai: "build:offline",
+	// `build` also bundles the CLI into one file with a script from pi's
+	// repository root. The app runs the unbundled dist/rpc-entry.js.
+	"coding-agent": "build:unbundled",
+};
 
 const args = process.argv.slice(2);
 const force = args.includes("--force");
@@ -138,7 +147,20 @@ function piSourceStamp() {
 }
 
 /** Installs pi's dependencies and compiles its packages, unless that is already done for this source. */
+/**
+ * pi-ai compiles its model catalogs in from src/providers/data, which pi's
+ * repository does not hold: its release step generates them from live provider
+ * APIs. vendor/pi-ai-model-data is that data from the published pi-ai package
+ * of the same version.
+ */
+function placeModelData() {
+	const target = join(PI, "packages", "ai", "src", "providers", "data");
+	rmSync(target, { recursive: true, force: true });
+	cpSync(join(ROOT, "vendor", "pi-ai-model-data"), target, { recursive: true, preserveTimestamps: true });
+}
+
 function buildPi() {
+	placeModelData();
 	const marker = join(CACHE, "pi-built");
 	const stamp = piSourceStamp();
 	if (!force && existsSync(marker) && readFileSync(marker, "utf8") === stamp) {
@@ -147,11 +169,7 @@ function buildPi() {
 	}
 	run("npm", ["ci", "--ignore-scripts", "--no-fund", "--no-audit"], { cwd: PI });
 	for (const pkg of PI_PACKAGES) {
-		const cwd = join(PI, "packages", pkg);
-		// pi-ai's build script first regenerates its model catalogs from live
-		// provider APIs, which no longer matches the source. Compile what is here.
-		if (pkg === "ai") run(join(PI, "node_modules", ".bin", "tsgo"), ["-p", "tsconfig.build.json"], { cwd });
-		else run("npm", ["run", "build"], { cwd });
+		run("npm", ["run", PI_BUILD_SCRIPTS[pkg] ?? "build"], { cwd: join(PI, "packages", pkg) });
 	}
 	mkdirSync(CACHE, { recursive: true });
 	writeFileSync(marker, stamp);
