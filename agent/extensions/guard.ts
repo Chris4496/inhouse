@@ -80,7 +80,7 @@ const FULL_ACCESS_RULES: Array<[startsWith: string, replacement: string]> = [
 	["- write:", "- write: save a new file. Save in the shared folder unless the user names another place. Use it only when the user asks for a file."],
 	[
 		"- The shared folder is your current working directory.",
-		"- The shared folder is your current working directory. The user has also given you full access: you can open other folders on this computer by their full path, such as ~/Documents or ~/Downloads.",
+		"- The shared folder is your current working directory. The user has also given you full access: you can open other folders on this computer by their full path. If what the user wants is not in the shared folder, list your home folder (~) and look from there.",
 	],
 	[
 		"- You can only reach",

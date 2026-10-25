@@ -16,8 +16,11 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-/** pi 1.x's working-folder section, last in the prompt. */
-const CWD_SECTION = /\n\n<cwd>\n([^\n]*)\n<\/cwd>$/;
+/**
+ * pi 1.x's working-folder section. pi puts it last, but the guard may already
+ * have added text after it, such as the note that web access is off.
+ */
+const CWD_SECTION = /\n*<cwd>\n([^\n]*)\n<\/cwd>\n*/;
 
 function today(): string {
 	const now = new Date();
@@ -29,8 +32,8 @@ function today(): string {
 export function endPrompt(systemPrompt: string, cwd: string, date = today()): string {
 	if (systemPrompt.includes("\nCurrent date: ")) return systemPrompt;
 	const section = CWD_SECTION.exec(systemPrompt);
-	const body = section ? systemPrompt.slice(0, section.index) : systemPrompt;
-	return `${body}\nCurrent date: ${date}\nCurrent working directory: ${section?.[1] ?? cwd}`;
+	const body = (section ? systemPrompt.replace(CWD_SECTION, "\n\n") : systemPrompt).trimEnd();
+	return `${body}\n\nCurrent date: ${date}\nCurrent working directory: ${section?.[1] ?? cwd}`;
 }
 
 export default function promptEnd(pi: ExtensionAPI) {
