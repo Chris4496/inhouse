@@ -84,13 +84,13 @@ interface Entry {
 	id?: string;
 	parentId?: string | null;
 	message?: unknown;
-	firstKeptEntryId?: string;
 }
 
 /**
- * The conversation in a pi session file, read the way pi loads it: the entries
- * leading up to the latest one and, once pi has tidied the conversation, only
- * those it kept.
+ * The conversation in a pi session file, as the user had it on screen: every
+ * message leading up to the latest entry. When pi tidies a long conversation
+ * (compaction) the model sees only a summary of the older part, but the file
+ * keeps every message, and so does this.
  */
 export function readMessages(path: string): unknown[] {
 	const byId = new Map<string, Entry>();
@@ -113,11 +113,5 @@ export function readMessages(path: string): unknown[] {
 		chain.push(entry);
 	}
 	chain.reverse();
-	let kept = chain;
-	const tidied = chain.findLastIndex((entry) => entry.type === "compaction");
-	if (tidied !== -1) {
-		const from = chain.findIndex((entry) => entry.id === chain[tidied]?.firstKeptEntryId);
-		kept = [...(from !== -1 && from < tidied ? chain.slice(from, tidied) : []), ...chain.slice(tidied + 1)];
-	}
-	return kept.flatMap((entry) => (entry.type === "message" && entry.message ? [entry.message] : []));
+	return chain.flatMap((entry) => (entry.type === "message" && entry.message ? [entry.message] : []));
 }

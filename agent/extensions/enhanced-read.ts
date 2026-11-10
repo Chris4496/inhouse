@@ -44,6 +44,7 @@ import {
 	type ReadToolInput,
 	truncateHead,
 } from "@earendil-works/pi-coding-agent";
+import { isRefusedAddress, safeFetch } from "./safe-fetch.ts";
 import { Defuddle } from "defuddle/node";
 import { Type } from "typebox";
 import { detectImageType, detectImageTypeOfFile } from "./image-type.ts";
@@ -711,15 +712,21 @@ async function readHttpUrl(
 
 	const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
 	const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-	const response = await fetch(url, {
-		signal: combined,
-		redirect: "follow",
-		headers: {
-			Accept:
-				"text/html,application/xhtml+xml,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/json,text/plain,image/*,*/*;q=0.8",
-			"User-Agent": "pi-coding-agent-enhanced-read",
-		},
-	});
+	let response: Response;
+	try {
+		response = await safeFetch(url, {
+			signal: combined,
+			redirect: "follow",
+			headers: {
+				Accept:
+					"text/html,application/xhtml+xml,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/json,text/plain,image/*,*/*;q=0.8",
+				"User-Agent": "pi-coding-agent-enhanced-read",
+			},
+		});
+	} catch (error) {
+		if (isRefusedAddress(error)) throw new Error(`${url.href} leads to an address on this computer or the local network, which cannot be opened. Do not retry; tell the user.`);
+		throw error;
+	}
 
 	const finalUrl = response.url ? parseHttpUrl(response.url) : url;
 	if (!finalUrl) {

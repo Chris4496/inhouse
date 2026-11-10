@@ -1,10 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir, totalmem } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import systemPrompt from "../../agent/SYSTEM.md";
 import { continuePrompt, messageText, splitAttachments, withAttachments } from "../shared/attachments.ts";
 import type { AgentEvent, CatalogModel, ChatList, ChatSummary, DialogResponse, ModelChoice, Settings, Status, Theme } from "../shared/types.ts";
 import { type Agent, startAgent } from "./agent.ts";
+import { writeFileAtomic } from "./files.ts";
 import { type LlamaServer, llamaBinary, startLlamaServer, stopStaleServer } from "./llama.ts";
 import { downloadWeightFile, findWeightFile, freeDiskBytes, getModel, modelChoices, pickModel, summarize, weightFiles } from "./models.ts";
 import { chatTitle, listChats, readMessages } from "./sessions.ts";
@@ -82,6 +83,8 @@ export class Supervisor {
 	private readonly accessDir: string;
 	private readonly settingsFile: string;
 	private readonly sessionDir: string;
+	/** This run's logs: one folder per launch, so a crash's logs survive the next one. */
+	private readonly logDir: string;
 	private readonly live = new Map<string, LiveChat>();
 	private readonly unread = new Set<string>();
 	private foreground: string | undefined;
@@ -102,7 +105,7 @@ export class Supervisor {
 		this.settingsFile = join(options.dataDir, "settings.json");
 		this.sessionDir = join(options.dataDir, "sessions");
 		this.titles = new TitleStore(join(options.dataDir, "titles.json"));
-		mkdirSync(join(options.dataDir, "logs"), { recursive: true });
+		this.logDir = startLogs(join(options.dataDir, "logs"));
 		rmSync(this.accessDir, { recursive: true, force: true });
 		mkdirSync(this.accessDir, { recursive: true });
 
@@ -315,7 +318,14 @@ export class Supervisor {
 
 			const chat = await this.createChat(saved.cwd, saved.path);
 			chat.title = saved.title;
-			const messages = await chat.agent.getMessages();
+			// Read from the file rather than asked of pi: once pi has tidied a long
+			// conversation it holds only a summary of the start, and the window shows it all.
+			let messages: unknown[];
+			try {
+				messages = readMessages(saved.path);
+			} catch {
+				messages = await chat.agent.getMessages();
+			}
 			// Files the user attached in this chat stay readable when it is reopened.
 			for (const message of messages as Array<{ role?: string; content?: unknown }>) {
 				if (message.role !== "user") continue;
@@ -431,7 +441,7 @@ export class Supervisor {
 			this.settings = { ...this.settings, workspace };
 			this.saveSettings();
 			const current = this.foregroundChat();
-			if (this.status.phase === "ready" && (!current || !current.title)) {
+			if (this.status.phase === "ready" && !current?.title) {
 				await this.show(this.startChat(workspace));
 			}
 		});
@@ -439,13 +449,17 @@ export class Supervisor {
 
 	/** Whether the renderer may ask the OS to open this path. */
 	canOpen(path: string): boolean {
+		// Compared as it is on disk, so neither ".." nor a link can lead out of a folder.
+		const target = realPath(resolve(path));
 		for (const chat of this.live.values()) {
-			if (path === chat.cwd || path.startsWith(`${chat.cwd}/`) || chat.attached.has(path)) return true;
+			const cwd = realPath(chat.cwd);
+			if (target === cwd || target.startsWith(`${cwd}/`) || chat.attached.has(path) || chat.attached.has(target)) return true;
 		}
 		// With full access the assistant can save elsewhere in the home folder; the
 		// guard keeps it out of hidden folders, ~/Library and app bundles, and so does this.
-		if (this.settings.fullAccess && path.startsWith(`${homedir()}/`)) {
-			const parts = path.slice(homedir().length + 1).split("/");
+		const home = realPath(homedir());
+		if (this.settings.fullAccess && target.startsWith(`${home}/`)) {
+			const parts = target.slice(home.length + 1).split("/");
 			return parts[0] !== "Library" && !parts.some((part) => part.startsWith(".") || part.toLowerCase().endsWith(".app"));
 		}
 		return false;
@@ -473,7 +487,7 @@ export class Supervisor {
 				model: this.model,
 				weightsPath,
 				mmprojPath: this.model.mmproj ? findWeightFile(this.model.mmproj, this.modelsDir) : undefined,
-				logFile: join(this.options.dataDir, "logs", "llama.log"),
+				logFile: join(this.logDir, "llama.log"),
 				pidFile,
 				signal: controller.signal,
 			});
@@ -522,7 +536,7 @@ export class Supervisor {
 		if (!llama) throw new Error("The assistant is not ready yet.");
 		const id = `chat-${++this.nextChatId}`;
 		const accessFile = join(this.accessDir, `${id}.json`);
-		const logFile = join(this.options.dataDir, "logs", `agent-${id}.log`);
+		const logFile = join(this.logDir, `agent-${id}.log`);
 		const chat: LiveChat = {
 			id,
 			cwd,
@@ -576,7 +590,7 @@ export class Supervisor {
 					void this.settled(chat);
 					return;
 				}
-				this.options.onAgentEvent(id, event);
+				this.options.onAgentEvent(id, slim(event));
 			},
 		});
 		this.live.set(id, chat);
@@ -716,11 +730,11 @@ export class Supervisor {
 
 	private writeAccess(chat: LiveChat): void {
 		const access = { roots: [chat.cwd], files: [...chat.attached], web: this.settings.web, full: this.settings.fullAccess };
-		writeFileSync(chat.accessFile, JSON.stringify(access, undefined, "\t"), { mode: 0o600 });
+		writeFileAtomic(chat.accessFile, JSON.stringify(access, undefined, "\t"), { mode: 0o600 });
 	}
 
 	private saveSettings(): void {
-		writeFileSync(this.settingsFile, JSON.stringify({ workspace: this.settings.workspace, theme: this.settings.theme, fullAccess: this.settings.fullAccess, model: this.settings.model }, undefined, "\t"));
+		writeFileAtomic(this.settingsFile, JSON.stringify({ workspace: this.settings.workspace, theme: this.settings.theme, fullAccess: this.settings.fullAccess, model: this.settings.model }, undefined, "\t"));
 		this.options.onSettings(this.settings);
 	}
 
@@ -730,10 +744,52 @@ export class Supervisor {
 	}
 }
 
+/** Launches whose logs are kept, this one included. */
+const KEPT_RUNS = 10;
+
+/** Makes a log folder for this launch, named by the time, and removes those of older launches beyond the last few. */
+function startLogs(logsDir: string): string {
+	mkdirSync(logsDir, { recursive: true });
+	const dir = join(logsDir, new Date().toISOString().replace(/[:.]/g, "-"));
+	mkdirSync(dir, { recursive: true });
+	try {
+		const runs = readdirSync(logsDir, { withFileTypes: true })
+			.filter((entry) => entry.isDirectory() && /^\d{4}-\d{2}-\d{2}T/.test(entry.name))
+			.map((entry) => entry.name)
+			.sort();
+		for (const old of runs.slice(0, -KEPT_RUNS)) rmSync(join(logsDir, old), { recursive: true, force: true });
+		// Logs from versions that kept them all in one folder.
+		for (const entry of readdirSync(logsDir)) if (entry.endsWith(".log")) rmSync(join(logsDir, entry), { force: true });
+	} catch {
+		// Old logs that cannot be cleared do no harm.
+	}
+	return dir;
+}
+
 /** INHOUSE_CONTEXT shrinks the context window, to test what happens when it fills up. */
 function sized(model: CatalogModel): CatalogModel {
 	const context = Number(process.env.INHOUSE_CONTEXT);
 	return context > 0 ? { ...model, contextWindow: context, maxTokens: Math.min(model.maxTokens, Math.floor(context / 4)) } : model;
+}
+
+/**
+ * Each streamed piece of a reply carries the whole reply so far, twice (as
+ * `message` and as `partial`). Passed on as is, a long reply would cost more
+ * with every word; only the new piece is needed.
+ */
+function slim(event: AgentEvent): AgentEvent {
+	if (event.type !== "message_update" || typeof event.assistantMessageEvent !== "object" || !event.assistantMessageEvent) return event;
+	const { partial: _partial, ...piece } = event.assistantMessageEvent as Record<string, unknown>;
+	return { type: event.type, assistantMessageEvent: piece };
+}
+
+/** The path with links resolved, or as given when nothing is there. */
+function realPath(path: string): string {
+	try {
+		return realpathSync(path);
+	} catch {
+		return path;
+	}
 }
 
 function isDirectory(path: string): boolean {

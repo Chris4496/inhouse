@@ -181,6 +181,23 @@ const tests = {
 		assert.equal(await guarded.call("delete", { path: "~/Documents/report.txt" }), undefined);
 		setAccess({ roots: [workspace], files: [], web: true });
 	},
+	async "full access reads ordinary files but no hidden ones"() {
+		setAccess({ roots: [workspace], files: [], web: true, full: true });
+		const guarded = createHarness();
+		assert.equal(await guarded.call("read", { path: "~/Documents/report.txt" }), undefined);
+		for (const path of ["~/.ssh/id_ed25519", "~/.zsh_history", "~/.config/some-tool/token.json", "~/Documents/.env.local", "~/Library/Keychains"]) {
+			assert.match((await guarded.call("read", { path }))?.reason ?? "", /is protected/, path);
+		}
+		assert.equal(await guarded.call("read", { path: "~/Library/Mobile Documents/notes.txt" }), undefined);
+		setAccess({ roots: [workspace], files: [], web: true });
+	},
+	async "hidden files inside the shared folder stay readable"() {
+		writeFileSync(join(workspace, ".notes"), "x");
+		setAccess({ roots: [workspace], files: [], web: true, full: true });
+		assert.equal(await createHarness().call("read", { path: ".notes" }), undefined);
+		setAccess({ roots: [workspace], files: [], web: true });
+		rmSync(join(workspace, ".notes"));
+	},
 	async "folder listings are capped"() {
 		const guarded = createHarness();
 		const unlimited = {};
@@ -200,6 +217,9 @@ const tests = {
 		assert.equal(await guarded.call("read", { path: "https://example.com/page" }), undefined);
 		assert.equal((await guarded.call("read", { path: "http://127.0.0.1:8080/" })).block, true);
 		assert.equal((await guarded.call("read", { path: "http://192.168.1.1/" })).block, true);
+		for (const path of ["http://100.100.1.1/", "http://[::ffff:127.0.0.1]/", "http://2130706433/", "http://printer.local/", "http://router.lan./", "http://[fd00::1]/"]) {
+			assert.equal((await guarded.call("read", { path }))?.block, true, path);
+		}
 		setAccess({ roots: [workspace], files: [], web: false });
 		guarded.start();
 		assert.equal((await guarded.call("search", { query: "x" })).block, true);

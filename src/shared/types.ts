@@ -153,6 +153,7 @@ export interface DeskApi {
 	answerDialog(chatId: string, id: string, response: DialogResponse): Promise<void>;
 
 	pickFiles(): Promise<string[]>;
+	/** The path of a file dropped on the window; a message may then attach it. */
 	pathForFile(file: File): string;
 	chooseWorkspace(): Promise<void>;
 	/** Switches to a folder used by an earlier chat. */
@@ -162,6 +163,7 @@ export interface DeskApi {
 	/** Turning it on asks the user to confirm first. */
 	setFullAccess(enabled: boolean): Promise<void>;
 	openWorkspace(): Promise<void>;
+	/** Opens a file the assistant can reach (a path may start with ~). Types that could run something are shown in Finder instead. */
 	openFile(path: string): Promise<void>;
 	copyText(text: string): Promise<void>;
 }

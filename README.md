@@ -22,7 +22,7 @@ Inhouse.app
     ├─ agent/                     pi (built from vendor/pi) + extensions
     ├─ llama/                     pinned llama.cpp release
     ├─ python/                    standalone CPython with markitdown and ddgs
-    └─ bin/                       fd, rg, OCR helper
+    └─ bin/                       fd, rg, OCR and Trash helpers
 ```
 
 The model weights are not in the installer. On first run the app picks a model for the machine's memory (`models.catalog.json`), downloads it from Hugging Face with resume, and checks it against a pinned SHA-256.
@@ -43,7 +43,7 @@ Every conversation is a pi session file in the app's data directory. The sidebar
 
 Each chat on screen has its own pi process. Leaving a chat while it is still replying keeps that process running in the background: the sidebar shows a spinner next to it, then a dot once the reply is in. Only one chat may be replying at a time, because they share one model server; other chats can be read meanwhile, and sending is blocked until the reply finishes or is stopped. Processes for chats that are neither on screen nor replying are stopped.
 
-The folder button under the message box picks the folder for new chats. A chat keeps the folder it was started in, and files attached in a chat become readable again when it is reopened.
+The folder button under the message box picks the folder for new chats. A chat keeps the folder it was started in, and files attached in a chat become readable again when it is reopened. A reopened chat shows every message, also the ones pi has since summarised for the model (see below).
 
 ## When a chat fills the model's memory
 
@@ -60,14 +60,13 @@ pi has no permission system, so `agent/extensions/guard.ts` is the boundary:
 - Tools are limited to `read`, `grep`, `find`, `ls`, `write`, `delete`, `search` and `ask`. There is no shell.
 - File tools work only inside the shared folder (default `~/Documents/Inhouse`) and on files the user attached.
 - Replacing an existing file asks the user first.
-- `delete` (`agent/extensions/delete.ts`) moves a file or folder to the Trash, and every delete asks the user first. The shared folder itself, the home folder and the folders directly in it cannot be deleted, and attached files can only be read.
-- Full access (Settings, off by default, confirmed in a system dialog) lets the file tools leave the shared folder. Still refused: reading `~/Library` (except iCloud Drive and other cloud drives), credential folders such as `~/.ssh` and `~/.aws`, and `.env` files; and saving anywhere outside the home folder and external drives, in hidden files or folders, or inside an app bundle. There is still no shell.
-- Web access is the Search button in the message box. It is on at every launch; switching it off lasts until the app is quit. Addresses on the computer or the local network are refused.
+- `delete` (`agent/extensions/delete.ts`) moves a file or folder to the Trash through macOS (`native/trash.swift`), and every delete asks the user first. The shared folder itself, the home folder and the folders directly in it cannot be deleted, and attached files can only be read.
+- Full access (Settings, off by default, confirmed in a system dialog) lets the file tools leave the shared folder. Still refused: reading or saving hidden files and folders (where tools keep keys, tokens and shell history), `~/Library` (except iCloud Drive and other cloud drives) and `.env` files; and saving anywhere outside the home folder and external drives, or inside an app bundle. There is still no shell.
+- Web access is the Search button in the message box. It is on at every launch; switching it off lasts until the app is quit. Addresses on the computer or the local network are refused, checked on the address each connection goes to (`agent/extensions/safe-fetch.ts`): a public name that resolves to a local address, or a redirect to one, is refused too. That covers `read` and the pages `search` opens.
+- Only files the user picked or dropped can be attached. The "Open" button next to a saved file opens documents and images in their app; other types, which could run something when opened, are shown in Finder instead.
 - Each request has a budget. After three refused tool calls the tools are switched off and the model must answer in words; after six the reply is stopped. The same call is refused the third time, and a request may make 25 tool calls.
 - Folder listings and file searches are capped at 100 entries. `ls` is the app's own (`agent/extensions/list.ts`): it can sort by date, and a cut-off listing says how many items are missing and that name order is not date order.
 - pi reads its settings from the app's own data directory and never loads `~/.pi`, project `.pi` folders, `AGENTS.md`, skills or cloud provider keys.
-
-Known gaps: a public web address that redirects to a local one is not caught, and `search` fetches the result pages it finds without going through the guard.
 
 ## Interface code
 
@@ -87,9 +86,13 @@ npm start          # run the app
 
 `npm run bundle` compiles pi from `vendor/pi` and rebuilds it when a source file there changes. `vendor/pi` is an unmodified copy of upstream pi: change how pi behaves with an extension in `agent/extensions/` instead. `vendor/README.md` says which commit the copy is and how to update it. Rebuild parts with `--only agent,extensions,llama,python,bin`.
 
+Python packages are listed in `requirements.txt` and installed from `requirements.lock`, which pins every package with its hash; the command that regenerates it is at its top. CI (`.github/workflows/ci.yml`) runs the checks and the tests that need no model on every push.
+
 | Command | What it does |
 | --- | --- |
 | `npm run check` | Type-check |
+| `npm run lint` | Lint with Biome |
+| `npm run test:core` | Tests of the chat state, saved chats and the local-address check; needs nothing built |
 | `npm run test:guard` | Deterministic tests of the access guard and its limits; no model involved |
 | `npm run test:tools` | Compares what `read` and `grep` show the model with a saved snapshot; no model involved. `-- --update` rewrites it |
 | `npm run smoke` | Headless test of model, agent, tools, guard and chat switching. Add `INHOUSE_SMOKE_WEB=1` or `INHOUSE_SMOKE_DOCS=<file>` for more |
@@ -102,7 +105,7 @@ Useful environment variables: `INHOUSE_DATA_DIR` and `INHOUSE_WORKSPACE` (keep t
 
 If a model is already in the Hugging Face cache (`~/.cache/huggingface/hub`), the app uses it instead of downloading.
 
-User data lives in `~/Library/Application Support/Inhouse`: `models/`, `sessions/`, `logs/`, `settings.json`.
+User data lives in `~/Library/Application Support/Inhouse`: `models/`, `sessions/`, `logs/` (a folder per launch; the last ten are kept), `settings.json`.
 
 ## Not done yet
 

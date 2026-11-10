@@ -1,9 +1,9 @@
 import { existsSync, statSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, extname, join } from "node:path";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, powerSaveBlocker, shell } from "electron";
 import { Supervisor } from "../core/supervisor.ts";
 import type { DialogResponse, Theme } from "../shared/types.ts";
-import { runUiSmoke } from "./smoke-ui.ts";
 
 const SMOKE = Boolean(process.env.INHOUSE_SMOKE);
 if (process.env.INHOUSE_DATA_DIR) app.setPath("userData", process.env.INHOUSE_DATA_DIR);
@@ -18,6 +18,28 @@ const windowBackground = () => (nativeTheme.shouldUseDarkColors ? "#141413" : "#
 function applyTheme(theme: Theme): void {
 	nativeTheme.themeSource = FORCED_THEME ?? theme;
 }
+
+/**
+ * File types "Open" hands to their app. Anything else is shown in Finder
+ * instead: some files run commands when opened (.terminal, .command,
+ * .webloc and the like), and the assistant can save files of any type.
+ */
+const OPENABLE = new Set(
+	[
+		"txt", "md", "markdown", "rtf", "csv", "tsv", "json", "log",
+		"pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "pages", "numbers", "key",
+		"png", "jpg", "jpeg", "gif", "webp", "heic", "tif", "tiff", "bmp",
+	].map((extension) => `.${extension}`),
+);
+
+/** A path as the assistant may write it, with ~ for the home folder. */
+function expandHome(path: string): string {
+	if (path === "~") return homedir();
+	return path.startsWith("~/") ? join(homedir(), path.slice(2)) : path;
+}
+
+/** Files the user picked or dropped in this run: the only ones a message may attach. */
+const offeredFiles = new Set<string>();
 
 let window: BrowserWindow | undefined;
 let supervisor: Supervisor | undefined;
@@ -107,8 +129,10 @@ function registerIpc(desk: Supervisor): void {
 	ipcMain.handle("desk:delete-chat", (_event, key: unknown) => desk.deleteChat(String(key)));
 	ipcMain.handle("desk:prompt", (_event, chatId: unknown, text: unknown, files: unknown) => {
 		if (typeof chatId !== "string" || typeof text !== "string" || !Array.isArray(files)) throw new Error("Invalid message.");
-		// Only real files the user picked or dropped become readable.
-		const paths = files.filter((file): file is string => typeof file === "string" && existsSync(file) && statSync(file).isFile());
+		// Only files the user picked or dropped become readable, whatever the page sends.
+		const paths = files.filter(
+			(file): file is string => typeof file === "string" && offeredFiles.has(file) && existsSync(file) && statSync(file).isFile(),
+		);
 		return desk.prompt(chatId, text, paths);
 	});
 	ipcMain.handle("desk:stop", (_event, chatId: unknown) => desk.stopReply(String(chatId)));
@@ -124,7 +148,7 @@ function registerIpc(desk: Supervisor): void {
 				type: "warning",
 				message: "Give the assistant full access?",
 				detail:
-					"It will be able to read and save files in any folder on this Mac, not only the folder you chose. Passwords, keys, app data and system files stay off limits, and it still asks before replacing a file.\n\nWith Search on, what it reads can be used in web searches.",
+					"It will be able to read and save files in any folder on this Mac, not only the folder you chose. Passwords, keys, hidden files, app data and system files stay off limits, and it still asks before replacing a file.\n\nWith Search on, what it reads can be used in web searches.",
 				buttons: ["Turn On Full Access", "Cancel"],
 				defaultId: 1,
 				cancelId: 1,
@@ -141,8 +165,14 @@ function registerIpc(desk: Supervisor): void {
 	ipcMain.handle("desk:copy-text", (_event, text: unknown) => {
 		if (typeof text === "string") return clipboard.writeText(text);
 	});
-	ipcMain.handle("desk:open-file", async (_event, path: unknown) => {
-		if (typeof path === "string" && desk.canOpen(path) && existsSync(path)) await shell.openPath(path);
+	ipcMain.handle("desk:open-file", async (_event, raw: unknown) => {
+		if (typeof raw !== "string") return;
+		const path = expandHome(raw);
+		if (!desk.canOpen(path) || !existsSync(path)) return;
+		// A folder opens in Finder, unless it is a package such as an app.
+		const opens = statSync(path).isDirectory() ? extname(path) === "" : OPENABLE.has(extname(path).toLowerCase());
+		if (opens) await shell.openPath(path);
+		else shell.showItemInFolder(path);
 	});
 	ipcMain.handle("desk:pick-files", async () => {
 		if (!window) return [];
@@ -151,7 +181,13 @@ function registerIpc(desk: Supervisor): void {
 			defaultPath: desk.chats().foregroundCwd,
 			properties: ["openFile", "multiSelections"],
 		});
-		return result.canceled ? [] : result.filePaths;
+		if (result.canceled) return [];
+		for (const path of result.filePaths) offeredFiles.add(path);
+		return result.filePaths;
+	});
+	// The preload script reports each file dropped on the window; the page itself cannot.
+	ipcMain.on("desk:dropped-file", (_event, path: unknown) => {
+		if (typeof path === "string" && path) offeredFiles.add(path);
 	});
 	ipcMain.handle("desk:set-workspace", async (_event, path: unknown) => {
 		// Only folders the user already picked once can be selected without the system dialog.
@@ -210,7 +246,11 @@ if (!app.requestSingleInstanceLock()) {
 		registerIpc(supervisor);
 		createWindow();
 		void supervisor.start();
-		if (SMOKE && window) void runUiSmoke(window, supervisor);
+		// The UI smoke test is built separately and left out of the packaged app.
+		if (SMOKE && window) {
+			const { runUiSmoke } = require(join(__dirname, "smoke-ui.js")) as typeof import("./smoke-ui.ts");
+			void runUiSmoke(window, supervisor);
+		}
 	});
 
 	// The model holds several gigabytes of memory, so closing the window quits.

@@ -1,6 +1,6 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import type { DialogRequest, DialogResponse, ModelChoice, Status } from "../shared/types.ts";
 import type { Item } from "./state.ts";
 import { button, card, cn, linkButton, primaryButton } from "./ui.ts";
@@ -21,7 +21,10 @@ export function readableText(text: string): string {
 }
 
 export function Markdown({ text }: { text: string }) {
-	const html = useMemo(() => DOMPurify.sanitize(marked.parse(readableText(text), { async: false }), SANITIZE), [text]);
+	// While a reply streams in, React may skip renders of text that is already
+	// out of date instead of parsing the whole reply again for every word.
+	const latest = useDeferredValue(text);
+	const html = useMemo(() => DOMPurify.sanitize(marked.parse(readableText(latest), { async: false }), SANITIZE), [latest]);
 	// biome-ignore lint/security/noDangerouslySetInnerHtml: sanitized above
 	return <div className="markdown" dangerouslySetInnerHTML={{ __html: html }} />;
 }
@@ -368,7 +371,9 @@ export function ToolRow({ item, workspace }: { item: ToolItem; workspace: string
 	const { verb, subject } = toolLabel(item);
 	const path = typeof item.args.path === "string" ? item.args.path : "";
 	const saved = item.name === "write" && item.status === "done" && path;
-	const absolute = path.startsWith("/") ? path : `${workspace}/${path}`;
+	// As pi reads it: a leading @ is dropped, and ~ (the home folder) is left for the app to expand.
+	const typed = path.replace(/^@/, "");
+	const absolute = typed.startsWith("/") || typed === "~" || typed.startsWith("~/") ? typed : `${workspace}/${typed}`;
 	return (
 		<div className="flex items-baseline gap-2 text-[0.9rem] text-muted" data-status={item.status}>
 			<span className={cn("w-4 shrink-0 text-center", item.status === "error" ? "font-bold text-danger" : "text-accent")} aria-hidden="true">
@@ -430,8 +435,8 @@ export function DialogSheet({ dialog, onAnswer }: { dialog: DialogRequest; onAns
 						onAnswer(text.trim() ? { value: text.trim() } : { cancelled: true });
 					}}
 				>
-					{/* biome-ignore lint/a11y/noAutofocus: the question has to be answered before anything else */}
 					<input
+						// biome-ignore lint/a11y/noAutofocus: the question has to be answered before anything else
 						autoFocus
 						className="min-w-0 flex-1 rounded-lg border border-line bg-bg px-2.5 py-1.5 text-fg outline-none placeholder:text-muted focus:border-muted"
 						value={text}

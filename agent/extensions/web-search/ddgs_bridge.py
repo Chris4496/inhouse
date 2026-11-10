@@ -12,9 +12,8 @@ try:
     from ddgs import DDGS
 except ImportError:
     print(
-        "DDGS is not installed. Run: "
-        ".pi/extensions/web-search/.venv/bin/python -m pip install "
-        "-r .pi/extensions/web-search/requirements.txt",
+        "DDGS is not installed in the app's Python runtime. "
+        'Rebuild it with "npm run bundle -- --only python".',
         file=sys.stderr,
     )
     raise SystemExit(2)

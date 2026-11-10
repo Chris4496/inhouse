@@ -2,10 +2,9 @@
  * Web search - cached DDGS metasearch results plus Defuddle markdown for top pages.
  *
  * No API key. DDGS handles provider failover; page cleanup uses fetch + Defuddle.
- * Install dependencies from the repo root:
- *   npm install --ignore-scripts --prefix .pi/extensions/web-search
- *   python3 -m venv .pi/extensions/web-search/.venv
- *   .pi/extensions/web-search/.venv/bin/python -m pip install -r .pi/extensions/web-search/requirements.txt
+ * Pages are fetched through safe-fetch.ts, which never reaches this computer
+ * or the local network. The app's bundled Python (PI_DDGS_PYTHON) runs DDGS;
+ * `npm run bundle` installs it.
  */
 
 import { existsSync } from "node:fs";
@@ -22,6 +21,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { safeFetch } from "../safe-fetch.ts";
 
 const DEFAULT_LIMIT = 3;
 const PER_RESULT_MAX_BYTES = 6 * 1024;
@@ -451,7 +451,7 @@ async function scrapeToMarkdown(url: string, signal: AbortSignal): Promise<strin
 
 	const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
 	const combined = AbortSignal.any([signal, timeout]);
-	const response = await fetch(parsed, {
+	const response = await safeFetch(parsed, {
 		signal: combined,
 		redirect: "follow",
 		headers: FETCH_HEADERS,
@@ -509,8 +509,7 @@ function formatResults(results: ScrapedResult[]): string {
 	if (results.length === 0) return "No results found.";
 
 	const parts: string[] = [];
-	for (let i = 0; i < results.length; i++) {
-		const r = results[i]!;
+	for (const [i, r] of results.entries()) {
 		const lines = [`## Result ${i + 1}: ${r.title}`, `URL: ${r.url}`];
 		if (r.description) lines.push(`Description: ${r.description}`);
 		if (r.markdown) {

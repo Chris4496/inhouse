@@ -1,8 +1,9 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { closeSync, mkdirSync, openSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { AgentEvent, CatalogModel, DialogResponse } from "../shared/types.ts";
+import { writeFileAtomic } from "./files.ts";
 
 const PROVIDER = "local";
 const TOOLS = ["read", "grep", "find", "ls", "write", "delete", "search", "ask"];
@@ -86,8 +87,8 @@ function writeAgentConfig(agentDir: string, options: AgentOptions): void {
 			keepRecentTokens: Math.floor(model.contextWindow / 4),
 		},
 	};
-	writeFileSync(join(agentDir, "models.json"), JSON.stringify(models, undefined, "\t"), { mode: 0o600 });
-	writeFileSync(join(agentDir, "settings.json"), JSON.stringify(settings, undefined, "\t"));
+	writeFileAtomic(join(agentDir, "models.json"), JSON.stringify(models, undefined, "\t"), { mode: 0o600 });
+	writeFileAtomic(join(agentDir, "settings.json"), JSON.stringify(settings, undefined, "\t"));
 }
 
 export function startAgent(options: AgentOptions): Agent {

@@ -163,6 +163,7 @@ function ThemeSwitch(props: { theme: Theme }) {
 			{THEMES.map((option) => {
 				const active = option.value === props.theme;
 				return (
+					// biome-ignore lint/a11y/useSemanticElements: a segmented control; buttons with the radio role are the usual pattern
 					<button
 						type="button"
 						role="radio"
@@ -300,6 +301,7 @@ function HelpButton() {
 							))}
 						</dl>
 						<div className="mt-6 flex justify-end">
+							{/* biome-ignore lint/a11y/noAutofocus: a dialog puts the focus on its button */}
 							<button type="button" className={primaryButton} data-testid="help-close" autoFocus onClick={() => setOpen(false)}>
 								Got it
 							</button>
@@ -431,6 +433,7 @@ export function Sidebar(props: {
 function useMenuPlacement(open: boolean, root: { current: HTMLDivElement | null }, items: number) {
 	const menu = useRef<HTMLDivElement>(null);
 	const [placement, setPlacement] = useState<{ above: boolean; maxHeight: number }>();
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `items` changing means the menu has to be measured again
 	useLayoutEffect(() => {
 		if (!open) return;
 		const fit = () => {
@@ -523,6 +526,7 @@ export function ModelPicker(props: { name: string; current: string; disabled: bo
 	const { menu, placement } = useMenuPlacement(open, root, models.length);
 
 	// Asked again each time the menu opens: a model may have been downloaded since.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: opening the menu or switching models is what asks again
 	useEffect(() => {
 		let current = true;
 		void window.desk.listModels().then((list) => {

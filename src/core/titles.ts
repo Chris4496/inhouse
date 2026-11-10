@@ -4,8 +4,9 @@
  * for a short title, which is kept beside the saved chats.
  */
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { basename } from "node:path";
+import { writeFileAtomic } from "./files.ts";
 
 const TITLE_TIMEOUT_MS = 15_000;
 /** How much of the message and of the reply the model is shown. A long reply tempts it to summarise. */
@@ -105,6 +106,6 @@ export class TitleStore {
 	}
 
 	private save(): void {
-		writeFileSync(this.file, JSON.stringify(this.titles, undefined, "\t"));
+		writeFileAtomic(this.file, JSON.stringify(this.titles, undefined, "\t"));
 	}
 }

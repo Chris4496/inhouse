@@ -84,7 +84,9 @@ function App() {
 			window.desk.onFullscreen(setFullscreen),
 			window.desk.onAgentEvent((chatId, event) => dispatchChats({ type: "chat", chatId, action: { type: "agent", event, at: Date.now() } })),
 		];
-		return () => unsubscribe.forEach((off) => off());
+		return () => {
+			for (const off of unsubscribe) off();
+		};
 	}, []);
 
 	// Scrollbars appear only while something is scrolling: mark the scrolling
@@ -134,6 +136,7 @@ function App() {
 	}, [chats]);
 
 	// Follow new output unless the user has scrolled up to read.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs whenever the conversation changes
 	useEffect(() => {
 		const element = scroller.current;
 		if (element && pinned.current) element.scrollTop = element.scrollHeight;
@@ -148,6 +151,7 @@ function App() {
 	const empty = chat.items.length === 0;
 	// Stay at the latest message while the conversation's box changes height, as
 	// it does when the strip above it grows to hold a title.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the box is replaced when these change, so it is observed again
 	useEffect(() => {
 		const element = scroller.current;
 		if (!element) return;
@@ -158,6 +162,7 @@ function App() {
 		return () => observer.disconnect();
 	}, [ready, empty]);
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the box is sized again when its text changes or it moves
 	useEffect(() => {
 		const element = input.current;
 		if (!element) return;
@@ -442,6 +447,7 @@ function App() {
 	);
 
 	return (
+		// biome-ignore lint/a11y/noStaticElementInteractions: files can be dropped anywhere on the window; the + button does the same for keyboards
 		<div
 			className="flex h-full"
 			onDragOver={(event) => {

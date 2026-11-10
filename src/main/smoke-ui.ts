@@ -109,8 +109,15 @@ export async function runUiSmoke(window: BrowserWindow, supervisor: Supervisor):
 		}
 		// Uses the real clipboard, so put back whatever was on it.
 		const previousClipboard = await clipboard.readText();
+		// Copy puts the reply's Markdown on the clipboard, in place of a marker
+		// (the reply itself depends on the prompt and the model).
+		const marker = "inhouse-smoke-clipboard-marker";
+		clipboard.writeText(marker);
 		await page(`[...document.querySelectorAll("[data-testid=copy]")].at(-1).click()`);
-		await waitFor("the reply on the clipboard", async () => (await clipboard.readText()).includes("Revenue"));
+		await waitFor("the reply on the clipboard", async () => {
+			const copied = await clipboard.readText();
+			return copied !== marker && copied.trim().length > 20;
+		});
 		await clipboard.writeText(previousClipboard);
 		console.log(`[smoke] time and copy shown under the prompt and the final reply (${metas.times.join(", ")}); copy works`);
 
@@ -164,8 +171,10 @@ export async function runUiSmoke(window: BrowserWindow, supervisor: Supervisor):
 		);
 		const stillRunning = await page<boolean>(`!!document.querySelector('[data-testid=chat-item][data-running="true"] [data-testid=running]')`);
 		if (!stillRunning) throw new Error("The first chat stopped when another chat was opened.");
-		const sendBlocked = await page<boolean>(`document.querySelector("[data-testid=message-input]").placeholder.includes("still working")`);
-		if (!sendBlocked) throw new Error("Sending was not blocked while another chat is working.");
+		// The message box catches up a render after the chat on screen changes.
+		await waitFor("sending to be blocked while another chat is working", () =>
+			page<boolean>(`document.querySelector("[data-testid=message-input]").placeholder.includes("still working")`),
+		);
 		await capture(window, "background-running");
 		await waitFor("the background reply to finish", () => page<boolean>(`!document.querySelector('[data-testid=chat-item][data-running="true"]')`));
 		await waitFor("the unread mark", () => page<boolean>(`!!document.querySelector("[data-testid=unread]")`));

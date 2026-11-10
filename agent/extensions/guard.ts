@@ -4,7 +4,8 @@
  *
  * - file tools only touch the shared folder and files the user attached,
  *   unless the user switched on full access; then they reach the rest of the
- *   computer, except for credential stores, app data and system locations
+ *   computer, except for hidden files and folders, credential stores, app
+ *   data and system locations
  * - replacing an existing file needs the user's confirmation, and so does
  *   every delete
  * - web access can be switched off, and never reaches this machine or the LAN
@@ -18,10 +19,10 @@
  */
 
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
+import { isPrivateHost } from "./net-address.ts";
 import { canonical, resolveToolPath } from "./paths.ts";
 
 interface Access {
@@ -57,7 +58,7 @@ const SEARCH_OFF_LINE =
 const WEB_OFF =
 	"\n\nIMPORTANT: web access is off right now. When a request needs the web, your reply must say: \"Web search is off. Turn on the Search button in the message box and ask again.\" Then offer what you can do from their files or from what you already know, noting it may be out of date.";
 
-/** Where passwords and keys are kept under the home folder. Off limits even with full access. */
+/** Where passwords and keys are kept under the home folder; named so the refusal can say why. */
 const SECRET_HOME_PATHS = [
 	".ssh",
 	".aws",
@@ -84,7 +85,7 @@ const FULL_ACCESS_RULES: Array<[startsWith: string, replacement: string]> = [
 	],
 	[
 		"- You can only reach",
-		"- Passwords, keys, app data and system files stay off limits. If a tool is refused, stop retrying and tell the user what you could not open. Never suggest terminal commands.",
+		"- Passwords, keys, hidden files, app data and system files stay off limits. If a tool is refused, stop retrying and tell the user what you could not open. Never suggest terminal commands.",
 	],
 ];
 
@@ -121,41 +122,27 @@ function isInside(path: string, root: string): boolean {
 
 /**
  * What full access still keeps away from the model, as a phrase for the
- * refusal. Reading is refused for credentials and app data. Writing is also
- * refused wherever a file could change how the computer or an app behaves:
- * outside the home folder and external drives, in hidden files and folders
- * (shell and tool configuration), and inside app bundles.
+ * refusal. Reading is refused for app data and for hidden files and folders,
+ * where tools keep keys, tokens and shell history; a list of known places
+ * would always miss some. Writing is also refused wherever a file could change
+ * how the computer or an app behaves: outside the home folder and external
+ * drives, and inside app bundles.
  */
 function protectedFromFullAccess(path: string, write: boolean): string | undefined {
 	// The disk ignores case, so ~/.SSH is ~/.ssh.
 	const target = path.toLowerCase();
 	const home = canonical(homedir()).toLowerCase();
 	const within = (...parts: string[]) => isInside(target, join(home, ...parts).toLowerCase());
+	const parts = target.split(sep);
 
 	if (within("Library") && !LIBRARY_DOCUMENTS.some((folder) => within("Library", folder))) return "it holds app data and saved passwords";
 	if (SECRET_HOME_PATHS.some((entry) => within(entry)) || /^\.env(\..+)?$/.test(basename(target))) return "it holds passwords or keys";
+	if (parts.some((part) => part.startsWith("."))) return "hidden files and folders hold settings, keys and history";
 	if (!write) return undefined;
 
 	if (!isInside(target, home) && !isInside(target, "/volumes")) return "it is a system location";
-	const parts = target.split(sep);
-	if (parts.some((part) => part.startsWith("."))) return "hidden files and folders hold settings";
 	if (parts.some((part) => part.endsWith(".app"))) return "it is inside an app";
 	return undefined;
-}
-
-function isPrivateHost(hostname: string): boolean {
-	const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-	if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true;
-	if (isIP(host) === 4) {
-		const [a, b] = host.split(".").map(Number) as [number, number];
-		return (
-			a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
-		);
-	}
-	if (isIP(host) === 6) {
-		return host === "::" || host === "::1" || host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80") || host.startsWith("::ffff:");
-	}
-	return false;
 }
 
 /** The most recent web on/off note in this chat, if any. */

@@ -6,6 +6,7 @@
  * by the time this runs, both have happened.
  */
 
+import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, renameSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, extname, join, sep } from "node:path";
@@ -19,6 +20,21 @@ const DeleteParameters = Type.Object(
 	},
 	{ additionalProperties: false },
 );
+
+/**
+ * Moves an item to the Trash through macOS (FileManager.trashItem), with the
+ * `trash` helper the app ships in its runtime (native/trash.swift), which is
+ * first on PATH. Resolves false when there is no such command.
+ */
+function trashWithMacOS(path: string, signal: AbortSignal | undefined): Promise<boolean> {
+	return new Promise((resolve, reject) => {
+		execFile("trash", [path], { signal, timeout: 60_000 }, (error, _stdout, stderr) => {
+			if (!error) return resolve(true);
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") return resolve(false);
+			reject(new Error(stderr.trim() || error.message));
+		});
+	});
+}
 
 /** The Trash on the item's own disk: moving between disks would be a copy. */
 function trashFolder(path: string): string {
@@ -41,6 +57,12 @@ function trashName(folder: string, name: string): string {
 	}
 }
 
+/** Moves an item to the Trash: through macOS where the helper is there, else by moving it into the Trash folder. */
+async function moveToTrash(path: string, signal: AbortSignal | undefined): Promise<void> {
+	if (await trashWithMacOS(path, signal)) return;
+	renameSync(path, trashName(trashFolder(path), basename(path)));
+}
+
 const deleteTool = defineTool({
 	name: "delete",
 	label: "Delete",
@@ -54,7 +76,7 @@ const deleteTool = defineTool({
 		const path = resolveToolPath(params.path, ctx.cwd);
 		if (!existsSync(path)) throw new Error(`There is nothing at "${params.path}" to delete. List the folder to check the name.`);
 		try {
-			renameSync(path, trashName(trashFolder(path), basename(path)));
+			await moveToTrash(path, signal);
 		} catch (error) {
 			throw new Error(`"${basename(path)}" could not be moved to the Trash: ${error instanceof Error ? error.message : String(error)}`);
 		}
