@@ -121,6 +121,20 @@ export async function runUiSmoke(window: BrowserWindow, supervisor: Supervisor):
 		await clipboard.writeText(previousClipboard);
 		console.log(`[smoke] time and copy shown under the prompt and the final reply (${metas.times.join(", ")}); copy works`);
 
+		// Once the reply is written, the steps behind it fold into one line that opens on click.
+		const steps = await page<{ count: number; folded: number; label: string }>(`(() => {
+			const all = [...document.querySelectorAll("[data-testid=steps]")];
+			return { count: all.length, folded: all.filter((group) => group.dataset.folded === "true").length, label: all[0]?.querySelector("[data-testid=steps-toggle]")?.innerText ?? "" };
+		})()`);
+		if (steps.count > 0) {
+			if (steps.folded !== steps.count) throw new Error(`${steps.count - steps.folded} group(s) of steps stayed open after the reply.`);
+			await page(`document.querySelector("[data-testid=steps-toggle]").click()`);
+			await waitFor("the steps to open", () => page<boolean>(`document.querySelector("[data-testid=steps]").dataset.folded === "false"`));
+			console.log(`[smoke] steps fold behind the reply ("${steps.label.trim()}") and open on click`);
+		} else {
+			console.log("[smoke] the reply had no steps before it");
+		}
+
 		// The model's reasoning shows as one collapsed line that opens on click.
 		const thoughts = await page<{ count: number; height: number; label: string }>(`(() => {
 			const all = [...document.querySelectorAll("[data-testid=thought]")];

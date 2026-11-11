@@ -62,6 +62,43 @@ export function Thought({ text, active, ms }: { text: string; active: boolean; m
 	);
 }
 
+/**
+ * The thinking and tool steps behind a reply. They show as they happen, then
+ * fold smoothly into one line once the closing reply starts, and open again on click.
+ */
+export function Steps({ folded, label, children }: { folded: boolean; label: string; children: ReactNode }) {
+	const [open, setOpen] = useState(false);
+	const hidden = folded && !open;
+	return (
+		<div className="flex min-w-0 flex-col" data-testid="steps" data-folded={hidden}>
+			{folded && (
+				<button
+					type="button"
+					className="flex max-w-full animate-[fade-in_0.3s_ease-out] items-center gap-1.5 self-start rounded text-[0.87rem] text-muted hover:text-fg"
+					aria-expanded={open}
+					data-testid="steps-toggle"
+					onClick={() => setOpen((value) => !value)}
+				>
+					<svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cn("shrink-0 transition-transform", open && "rotate-90")}>
+						<path d="m6 3 5 5-5 5" />
+					</svg>
+					<span className="truncate">{label}</span>
+				</button>
+			)}
+			{/* Animating the row from 1fr to 0fr folds the steps to nothing without measuring them. */}
+			<div
+				className={cn(
+					"grid transition-[grid-template-rows,opacity] duration-300 ease-out motion-reduce:transition-none",
+					hidden ? "grid-rows-[0fr] opacity-0" : "grid-rows-[1fr] opacity-100",
+				)}
+				inert={hidden}
+			>
+				<div className={cn("flex min-h-0 min-w-0 flex-col gap-3 overflow-hidden", folded && "pt-3")}>{children}</div>
+			</div>
+		</div>
+	);
+}
+
 function formatTime(time: number): string {
 	const date = new Date(time);
 	const clock = date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });

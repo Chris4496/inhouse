@@ -15,6 +15,8 @@ export type Item =
 			/** How long the reasoning took; unknown for chats loaded from disk. */
 			thoughtMs?: number;
 			done: boolean;
+			/** The message went on to call a tool, so it is a step, not the closing reply. */
+			callsTool?: boolean;
 			/** When the message was written. */
 			time?: number;
 	  }
@@ -27,6 +29,8 @@ export interface ChatState {
 	dialog?: DialogRequest;
 	/** Short description of background work, e.g. compaction. */
 	activity?: string;
+	/** Tokens the conversation takes up, as of the latest reply; unknown right after a tidy-up. */
+	context?: number;
 }
 
 export type ChatAction =
@@ -44,12 +48,46 @@ export const initialChat: ChatState = { items: [], busy: false };
 let counter = 0;
 const nextId = (): string => `item-${++counter}`;
 
+interface Usage {
+	input?: number;
+	output?: number;
+	cacheRead?: number;
+	cacheWrite?: number;
+	totalTokens?: number;
+}
+
 interface AssistantMessage {
 	role?: string;
 	content?: unknown;
 	timestamp?: number;
 	stopReason?: string;
 	errorMessage?: string;
+	usage?: Usage;
+}
+
+/** The conversation's size when this reply was written, counted the way pi counts it. */
+function usedTokens(message: AssistantMessage): number | undefined {
+	if (message.role !== "assistant" || message.stopReason === "aborted" || message.stopReason === "error" || !message.usage) return undefined;
+	const usage = message.usage;
+	const tokens = usage.totalTokens || (usage.input ?? 0) + (usage.output ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
+	return tokens > 0 ? tokens : undefined;
+}
+
+/**
+ * How full a saved chat is: the latest reply's count. A reply from before the
+ * latest tidy-up counted the old, longer conversation, so then it is unknown.
+ */
+function contextOf(messages: unknown[]): number | undefined {
+	let compactedAt = Number.NEGATIVE_INFINITY;
+	for (const message of messages as AssistantMessage[]) {
+		if (message.role === "compactionSummary") compactedAt = Math.max(compactedAt, message.timestamp ?? Number.POSITIVE_INFINITY);
+	}
+	for (let index = messages.length - 1; index >= 0; index--) {
+		const message = messages[index] as AssistantMessage;
+		const tokens = usedTokens(message);
+		if (tokens !== undefined) return (message.timestamp ?? 0) > compactedAt ? tokens : undefined;
+	}
+	return undefined;
 }
 
 type AssistantItem = Extract<Item, { kind: "assistant" }>;
@@ -101,8 +139,11 @@ function reduceAgentEvent(state: ChatState, event: AgentEvent, at: number): Chat
 					})),
 				};
 			}
-			if (delta.type === "thinking_end" || delta.type === "toolcall_start") {
+			if (delta.type === "thinking_end") {
 				return { ...state, items: updateLastAssistant(state.items, (item) => endThought(item, at)) };
+			}
+			if (delta.type === "toolcall_start") {
+				return { ...state, items: updateLastAssistant(state.items, (item) => ({ ...endThought(item, at), callsTool: true })) };
 			}
 			return state;
 		}
@@ -126,7 +167,7 @@ function reduceAgentEvent(state: ChatState, event: AgentEvent, at: number): Chat
 			}
 			// A reply that ran out of room is continued by the app; see "desk_cut_short".
 			const activity = message.stopReason === "length" ? "Ran out of room. Tidying up and continuing…" : state.activity;
-			return { ...state, items, activity };
+			return { ...state, items, activity, context: usedTokens(message) ?? state.context };
 		}
 
 		case "tool_execution_start":
@@ -195,7 +236,8 @@ function reduceAgentEvent(state: ChatState, event: AgentEvent, at: number): Chat
 		case "compaction_start":
 			return { ...state, activity: "Making room for a longer conversation…" };
 		case "compaction_end":
-			return { ...state, activity: undefined };
+			// The conversation just shrank; its new size is known after the next reply.
+			return { ...state, activity: undefined, context: event.result ? undefined : state.context };
 		case "auto_retry_start":
 			return { ...state, activity: "That didn’t work. Trying again…" };
 		case "auto_retry_end":
@@ -276,7 +318,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
 			return initialChat;
 		case "load": {
 			const items = itemsFromMessages(action.messages);
-			return { items: action.shown && sameItems(items, action.shown) ? action.shown : items, busy: false };
+			return { items: action.shown && sameItems(items, action.shown) ? action.shown : items, busy: false, context: contextOf(action.messages) };
 		}
 		case "user":
 			return {

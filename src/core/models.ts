@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { mkdir, rename, rm, statfs } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import catalog from "../../models.catalog.json";
@@ -49,22 +49,30 @@ export function weightFiles(model: CatalogModel): WeightFile[] {
 
 export function summarize(model: CatalogModel): ModelSummary {
 	const downloadBytes = weightFiles(model).reduce((sum, file) => sum + file.size, 0);
-	return { id: model.id, name: model.name, trait: model.trait, downloadBytes };
+	return { id: model.id, name: model.name, trait: model.trait, downloadBytes, contextWindow: model.contextWindow };
 }
 
 /**
- * A copy already in the Hugging Face cache. Its blobs are stored under their
- * SHA-256, so the link target proves the content without re-hashing gigabytes.
+ * A copy already in the Hugging Face cache. Its blobs are named by their
+ * SHA-256, so the link proves the content without re-hashing gigabytes.
+ * Newer clients add a hop: the repo's blob link, still named by the SHA-256,
+ * points into a shared store under another name. So any link on the way
+ * from the snapshot may carry the hash.
  */
 function findInHuggingFaceCache(file: WeightFile): string | undefined {
 	const cacheRoot = process.env.HF_HUB_CACHE ?? join(process.env.HF_HOME ?? join(homedir(), ".cache", "huggingface"), "hub");
 	const snapshots = join(cacheRoot, `models--${file.repo.replace("/", "--")}`, "snapshots");
 	if (!existsSync(snapshots)) return undefined;
 	for (const snapshot of readdirSync(snapshots)) {
-		const candidate = join(snapshots, snapshot, file.file);
+		let path = join(snapshots, snapshot, file.file);
+		let named = false;
 		try {
-			const target = realpathSync(candidate);
-			if (basename(target) === file.sha256 && statSync(target).size === file.size) return target;
+			for (let hop = 0; hop < 8 && lstatSync(path).isSymbolicLink(); hop++) {
+				path = resolve(dirname(path), readlinkSync(path));
+				if (basename(path) === file.sha256) named = true;
+			}
+			const target = realpathSync(path);
+			if (named && statSync(target).size === file.size) return target;
 		} catch {
 			// Missing or dangling link.
 		}

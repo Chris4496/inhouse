@@ -68,6 +68,22 @@ const tests = {
 		chats = chatsReducer(chats, { type: "chat", chatId: "chat-2", action: { type: "user", text: "b", files: [], at: 1 } });
 		assert.deepEqual(Object.keys(chatsReducer(chats, { type: "keep", ids: ["chat-2"] })), ["chat-2"]);
 	},
+	"the chat's size follows each reply and is unknown after a tidy-up"() {
+		const reply = (usage, stopReason = "stop") => agent({ type: "message_end", message: { role: "assistant", stopReason, usage } });
+		let state = run([reply({ input: 80, output: 4, totalTokens: 84 })]);
+		assert.equal(state.context, 84);
+		state = run([reply({ input: 0, output: 0, totalTokens: 0 }, "aborted")], state);
+		assert.equal(state.context, 84);
+		state = run([agent({ type: "compaction_end", result: { summary: "…" } })], state);
+		assert.equal(state.context, undefined);
+
+		const loaded = (messages) => run([{ type: "load", messages }]).context;
+		const answer = (timestamp, totalTokens) => ({ role: "assistant", timestamp, stopReason: "stop", content: [], usage: { totalTokens } });
+		assert.equal(loaded([{ role: "user", content: "hi", timestamp: 1 }, answer(2, 900)]), 900);
+		// The kept reply predates the summary, so its count is of the longer conversation.
+		assert.equal(loaded([{ role: "compactionSummary", summary: "…", timestamp: 5 }, answer(2, 9000)]), undefined);
+		assert.equal(loaded([{ role: "compactionSummary", summary: "…", timestamp: 5 }, answer(2, 9000), answer(6, 3000)]), 3000);
+	},
 	"a reopened chat shows every message, also after pi has tidied it"() {
 		const file = join(temp, "chat.jsonl");
 		const entries = [

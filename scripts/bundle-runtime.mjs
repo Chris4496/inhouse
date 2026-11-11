@@ -40,9 +40,9 @@ if (PLATFORM !== "darwin-arm64") {
 }
 
 const LLAMA = {
-	tag: "b11552",
-	asset: "llama-b11552-bin-macos-arm64.tar.gz",
-	sha256: "f4b33fe40d098033fb1a19a8a4a84383c4ca84c37b6a60d9f9a253f349b48c07",
+	tag: "b12110",
+	asset: "llama-b12110-bin-macos-arm64.tar.gz",
+	sha256: "4f5b8de12e0b9516658ca6a5764c6ffb3d7c659c3dd538556b1413c7b4050662",
 };
 const PYTHON_VERSION = "3.12";
 const TOOLS = [

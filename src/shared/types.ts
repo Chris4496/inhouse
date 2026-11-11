@@ -31,6 +31,8 @@ export interface ModelSummary {
 	name: string;
 	trait?: string;
 	downloadBytes: number;
+	/** Tokens the model can hold in one conversation. */
+	contextWindow: number;
 }
 
 /** A model the user can switch to. */

@@ -2,7 +2,7 @@
  * Runs a set of office tasks against one or more catalog models, checks the
  * results and times them.
  *
- *   npm run bench -- --models ling-3.0-tiny-q4,sharp-spark-x2.5-4b-q6 --runs 3
+ *   npm run bench -- --models ling-3.0-tiny-q4,sharp-spark-x2.6-4b-q6 --runs 3
  *
  * The tasks and their checks are data (bench/tasks.json, bench/workspace); see
  * bench/README.md. Like the smoke test this uses build/runtime and never

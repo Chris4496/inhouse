@@ -33,7 +33,7 @@ The model weights are not in the installer. On first run the app picks a model f
 | 16 GB | Ling 3.0 Tiny, Q4_K_M | 4.5 GB |
 | 24 GB or more | Ornith 1.5 9B, Q4_K_M, with vision | 6.2 GB |
 
-The model's name under the message box opens a list of the models the machine can run: the automatic pick, plus the best tier of every other family in the catalog that fits its memory. Sharp Spark X2.5 4B (Q6_K_XL, 3.4 GB, needs 16 GB) is offered this way and is never picked automatically (`optIn` in the catalog). Switching restarts the model server and the chat on screen, so it is unavailable while a reply is being written; a model that is not downloaded yet leads to the download screen, which also offers the way back. The choice is kept in `settings.json`.
+The model's name under the message box opens a list of the models the machine can run: the automatic pick, plus the best tier of every other family in the catalog that fits its memory. Sharp Spark X2.6 4B (Q6_K_XL, 3.4 GB, needs 16 GB) is offered this way and is never picked automatically (`optIn` in the catalog). Switching restarts the model server and the chat on screen, so it is unavailable while a reply is being written; a model that is not downloaded yet leads to the download screen, which also offers the way back. The choice is kept in `settings.json`.
 
 Only the 16 GB tier has been run so far.
 
