@@ -47,6 +47,20 @@
 			]
 		},
 		{
+			"id": "compare-attached",
+			"title": "Compare two attached documents with citations",
+			"attach": ["policies/travel-policy-2024.md", "policies/travel-policy-2025.md"],
+			"prompt": "Read both attached files, one at a time. Compare what stayed the same and what changed or conflicts in a table. Name both files in the column headers. Cite the line numbers before │ for the changed items.",
+			"checks": [
+				{ "reply": "165" },
+				{ "reply": "4[ -]?h(ou)?rs?|four hours" },
+				{ "reply": "\\b40\\b" },
+				{ "reply": "travel[- ]policy[- ]2024" },
+				{ "reply": "travel[- ]policy[- ]2025" },
+				{ "reply": "(?:\\blines?\\s+|\\.md:[Ll]?|\\bL)(?:4|5|7)\\b" }
+			]
+		},
+		{
 			"id": "spreadsheet",
 			"title": "Add up a spreadsheet",
 			"prompt": "In sales/sales-2025.csv, which region had the highest total sales for April, May and June together, and what was that total?",

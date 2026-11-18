@@ -75,6 +75,13 @@ export async function runUiSmoke(window: BrowserWindow, supervisor: Supervisor):
 		})()`);
 		if (Math.abs(insets.left - insets.right) > 0.5) throw new Error(`Attach and send buttons are not aligned: ${JSON.stringify(insets)}`);
 		console.log(`[smoke] attach and send buttons are inset equally (${insets.left}px)`);
+		await page(`[...document.querySelectorAll("button")].find((button) => button.textContent === "Find a file").click()`);
+		await waitFor("the file starter to prepare the draft", () => page<boolean>(`document.querySelector("[data-testid=message-input]").value.startsWith("Find a file in the shared folder")`));
+		await page(`(() => {
+			const box = document.querySelector("[data-testid=message-input]");
+			Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(box, "");
+			box.dispatchEvent(new Event("input", { bubbles: true }));
+		})()`);
 
 		const prompt = process.env.INHOUSE_SMOKE_PROMPT ?? "List the files in the shared folder, then tell me in one sentence what you can help with.";
 		await page(`(() => {
@@ -109,10 +116,31 @@ export async function runUiSmoke(window: BrowserWindow, supervisor: Supervisor):
 		}
 		// Uses the real clipboard, so put back whatever was on it.
 		const previousClipboard = await clipboard.readText();
+		// Copy puts the reply's Markdown on the clipboard, in place of a marker
+		// (the reply itself depends on the prompt and the model).
+		const marker = "inhouse-smoke-clipboard-marker";
+		clipboard.writeText(marker);
 		await page(`[...document.querySelectorAll("[data-testid=copy]")].at(-1).click()`);
-		await waitFor("the reply on the clipboard", async () => (await clipboard.readText()).includes("Revenue"));
+		await waitFor("the reply on the clipboard", async () => {
+			const copied = await clipboard.readText();
+			return copied !== marker && copied.trim().length > 20;
+		});
 		await clipboard.writeText(previousClipboard);
 		console.log(`[smoke] time and copy shown under the prompt and the final reply (${metas.times.join(", ")}); copy works`);
+
+		// Once the reply is written, the steps behind it fold into one line that opens on click.
+		const steps = await page<{ count: number; folded: number; label: string }>(`(() => {
+			const all = [...document.querySelectorAll("[data-testid=steps]")];
+			return { count: all.length, folded: all.filter((group) => group.dataset.folded === "true").length, label: all[0]?.querySelector("[data-testid=steps-toggle]")?.innerText ?? "" };
+		})()`);
+		if (steps.count > 0) {
+			if (steps.folded !== steps.count) throw new Error(`${steps.count - steps.folded} group(s) of steps stayed open after the reply.`);
+			await page(`document.querySelector("[data-testid=steps-toggle]").click()`);
+			await waitFor("the steps to open", () => page<boolean>(`document.querySelector("[data-testid=steps]").dataset.folded === "false"`));
+			console.log(`[smoke] steps fold behind the reply ("${steps.label.trim()}") and open on click`);
+		} else {
+			console.log("[smoke] the reply had no steps before it");
+		}
 
 		// The model's reasoning shows as one collapsed line that opens on click.
 		const thoughts = await page<{ count: number; height: number; label: string }>(`(() => {
@@ -164,8 +192,10 @@ export async function runUiSmoke(window: BrowserWindow, supervisor: Supervisor):
 		);
 		const stillRunning = await page<boolean>(`!!document.querySelector('[data-testid=chat-item][data-running="true"] [data-testid=running]')`);
 		if (!stillRunning) throw new Error("The first chat stopped when another chat was opened.");
-		const sendBlocked = await page<boolean>(`document.querySelector("[data-testid=message-input]").placeholder.includes("still working")`);
-		if (!sendBlocked) throw new Error("Sending was not blocked while another chat is working.");
+		// The message box catches up a render after the chat on screen changes.
+		await waitFor("sending to be blocked while another chat is working", () =>
+			page<boolean>(`document.querySelector("[data-testid=message-input]").placeholder.includes("still working")`),
+		);
 		await capture(window, "background-running");
 		await waitFor("the background reply to finish", () => page<boolean>(`!document.querySelector('[data-testid=chat-item][data-running="true"]')`));
 		await waitFor("the unread mark", () => page<boolean>(`!!document.querySelector("[data-testid=unread]")`));

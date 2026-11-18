@@ -4,15 +4,23 @@
  * item that is acted on.
  */
 
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const MAX_LIST_ENTRIES = 100;
 
 /** Resolves symlinks, including for a path that does not exist yet. */
 export function canonical(path: string): string {
 	let current = path;
 	const missing: string[] = [];
 	while (!existsSync(current)) {
+		// A broken symlink is not an ordinary missing path. A write could follow
+		// it even though the destination does not exist yet.
+		if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) {
+			throw new Error("The path contains a symbolic link whose destination is unavailable.");
+		}
 		const parent = dirname(current);
 		if (parent === current) return path;
 		missing.unshift(basename(current));
@@ -40,10 +48,24 @@ function asNamedOnDisk(path: string): string {
 	return variants.find((variant) => existsSync(variant)) ?? path;
 }
 
+export function normalizeToolPath(raw: string): string {
+	const path = raw.trim();
+	return path.startsWith("@") ? path.slice(1) : path;
+}
+
 export function resolveToolPath(raw: string, cwd: string): string {
-	let path = raw.trim();
-	if (path.startsWith("@")) path = path.slice(1);
+	let path = normalizeToolPath(raw);
 	if (path === "~") path = homedir();
 	else if (path.startsWith("~/")) path = join(homedir(), path.slice(2));
 	return canonical(asNamedOnDisk(isAbsolute(path) ? resolve(path) : resolve(cwd, path)));
+}
+
+/** Match pi's resolveToCwd for its built-in file tools. */
+export function resolveBuiltinToolPath(raw: string, cwd: string): string {
+	let path = raw.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ");
+	if (path.startsWith("@")) path = path.slice(1);
+	if (path === "~") path = homedir();
+	else if (path.startsWith("~/")) path = join(homedir(), path.slice(2));
+	else if (path.startsWith("file://")) path = fileURLToPath(path);
+	return canonical(resolve(cwd, path));
 }

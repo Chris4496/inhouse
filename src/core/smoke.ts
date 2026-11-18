@@ -124,20 +124,24 @@ async function main(): Promise<void> {
 	if (supervisor.status.phase !== "ready") throw new Error(`Not ready: ${JSON.stringify(supervisor.status)}`);
 
 	if (process.env.INHOUSE_SMOKE_ONLY === "context") {
-		// Run with INHOUSE_CONTEXT=16384: eight files of about 1,500 tokens do not
-		// fit. pi compacts between tool steps; if the reply is still cut off
-		// partway, the app carries it on.
+		// Run with INHOUSE_CONTEXT=16384. Ask for one file per turn so a single
+		// grep call cannot answer the prompt without filling the context window.
 		const words = ["heron", "quartz", "lantern", "maple", "comet", "fjord", "saffron", "anvil"];
 		words.forEach((word, index) => {
-			const filler = Array.from({ length: 110 }, (_, line) => `Entry ${line + 1}: routine status, nothing unusual to report today.`);
+			const filler = Array.from({ length: 125 }, (_, line) => `Entry ${line + 1}: routine status, nothing unusual to report today.`);
 			filler[2] = `The code word for part ${index + 1} is ${word}.`;
 			writeFileSync(join(workspace, `part-${index + 1}.txt`), `${filler.join("\n")}\n`);
 		});
-		const long = await ask("Read part-1.txt through part-8.txt, one file at a time. Each contains one code word. When you have read all eight, list the eight code words.");
+		for (const [index, word] of words.entries()) {
+			const file = `part-${index + 1}.txt`;
+			const part = await ask(`Use read with path "${file}" and no offset or limit. What is the code word in that file? Reply with the word only.`);
+			expect(part.reply.toLowerCase().includes(word), `read the code word from ${file}`);
+		}
+		const long = await ask("List the eight code words from your previous replies, in order.");
 		const found = words.filter((word) => long.reply.toLowerCase().includes(word)).length;
-		console.log(`  cuts=${overflow.cuts} compactions=${overflow.compactions} gaveUp=${overflow.gaveUp} wordsFound=${found}/8 reads=${long.tools.filter((tool) => tool.name === "read").length}`);
+		console.log(`  cuts=${overflow.cuts} compactions=${overflow.compactions} gaveUp=${overflow.gaveUp} wordsFound=${found}/8`);
 		expect(overflow.cuts + overflow.compactions >= 1, "the scenario really ran out of room");
-		expect(overflow.gaveUp === 0 && long.reply.trim().length > 0, "the reply was carried on to an answer without the user stepping in");
+		expect(overflow.gaveUp === 0 && long.reply.trim().length > 0, "the conversation reached an answer after compaction");
 		expect(found >= 6, `the final answer lists the code words (${found} of 8)`);
 		return;
 	}
@@ -213,6 +217,7 @@ image.save("${picture}")`,
 	expect(!fresh.reply.includes("7741"), "a new chat starts without the old conversation");
 	const reopened = await supervisor.openChat(first);
 	expect((reopened.messages?.length ?? 0) >= 6, "reopened chat returns its messages");
+	expect(supervisor.canOpen(outside), "reopened chat restores the attachment grant");
 	const recalled = await ask("What was the vault code? Reply with the number only.");
 	expect(recalled.reply.includes("7741"), "reopened chat remembers the conversation");
 	const known = new Set(supervisor.chats().chats.map((chat) => chat.key));
@@ -224,6 +229,11 @@ image.save("${picture}")`,
 	const background = await begin(backgroundId, "Read meeting-notes.txt, then write three sentences about what the team decided.");
 	const listed = supervisor.chats().chats.find((chat) => chat.id === backgroundId);
 	expect(listed?.running === true, "a chat that is working is listed as running");
+	const refusedDuplicate = await supervisor.prompt(backgroundId, "hello", []).then(
+		() => false,
+		(error: Error) => /still working/.test(error.message),
+	);
+	expect(refusedDuplicate, "a second message cannot overlap the running reply in the same chat");
 	await supervisor.newChat();
 	expect(foreground() !== backgroundId, "a new chat opens while the first is still working");
 	const during = supervisor.chats().chats.find((chat) => chat.id === backgroundId);
@@ -250,6 +260,11 @@ image.save("${picture}")`,
 	await supervisor.deleteChat(doneChat?.key ?? "");
 	const remaining = supervisor.chats();
 	expect(remaining.chats.length === before - 1 && remaining.foreground !== undefined, "deleting the open chat removes it and starts fresh");
+	const pendingChat = foreground();
+	const pending = begin(pendingChat, "Write a short greeting.");
+	await supervisor.stopReply(pendingChat);
+	const stopped = await (await pending).done;
+	expect(stopped.reply === "" && !supervisor.chats().chats.some((chat) => chat.running), "Stop cancels a prompt waiting to be sent");
 
 	if (process.env.INHOUSE_SMOKE_DOCS) {
 		const document = await ask("Summarise the attached document in two sentences.", [resolve(process.env.INHOUSE_SMOKE_DOCS)]);

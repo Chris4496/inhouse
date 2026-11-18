@@ -1,11 +1,12 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { closeSync, mkdirSync, openSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { TOOL_CATALOG } from "../../agent/extensions/tool-catalog.ts";
 import type { AgentEvent, CatalogModel, DialogResponse } from "../shared/types.ts";
+import { writeFileAtomic } from "./files.ts";
 
 const PROVIDER = "local";
-const TOOLS = ["read", "grep", "find", "ls", "write", "delete", "search", "ask"];
 const COMMAND_TIMEOUT_MS = 30_000;
 
 export interface AgentOptions {
@@ -86,8 +87,8 @@ function writeAgentConfig(agentDir: string, options: AgentOptions): void {
 			keepRecentTokens: Math.floor(model.contextWindow / 4),
 		},
 	};
-	writeFileSync(join(agentDir, "models.json"), JSON.stringify(models, undefined, "\t"), { mode: 0o600 });
-	writeFileSync(join(agentDir, "settings.json"), JSON.stringify(settings, undefined, "\t"));
+	writeFileAtomic(join(agentDir, "models.json"), JSON.stringify(models, undefined, "\t"), { mode: 0o600 });
+	writeFileAtomic(join(agentDir, "settings.json"), JSON.stringify(settings, undefined, "\t"));
 }
 
 export function startAgent(options: AgentOptions): Agent {
@@ -98,13 +99,13 @@ export function startAgent(options: AgentOptions): Agent {
 	mkdirSync(sessionDir, { recursive: true });
 	writeAgentConfig(agentDir, options);
 
-	const extensions = ["guard.ts", "prompt-end.ts", "local-model.ts", "ask.ts", "delete.ts", "list.ts", "grep.ts", "enhanced-read.ts", "web-search/index.ts"];
+	const extensions = ["guard.ts", "prompt-end.ts", "local-model.ts", ...TOOL_CATALOG.flatMap((tool) => tool.extension ? [tool.extension] : [])];
 	const args = [
 		join(agentRoot, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "rpc-entry.js"),
 		"--provider", PROVIDER,
 		"--model", options.model.id,
 		"--system-prompt", options.systemPrompt,
-		"--tools", TOOLS.join(","),
+		"--tools", TOOL_CATALOG.map((tool) => tool.name).join(","),
 		"--session-dir", sessionDir,
 		// Load only what ships with the app: nothing from ~/.pi or the shared folder.
 		"--no-extensions",
@@ -143,12 +144,16 @@ export function startAgent(options: AgentOptions): Agent {
 	let stopped = false;
 	let nextId = 0;
 	const pending = new Map<string, { resolve(response: RpcResponse): void; reject(error: Error): void }>();
+	const rejectPending = (error: Error) => {
+		for (const request of pending.values()) request.reject(error);
+		pending.clear();
+	};
+	child.stdin?.on("error", () => rejectPending(new Error("The assistant stopped accepting commands.")));
 
 	const exited = new Promise<number | null>((resolve) => {
 		const finish = (code: number | null) => {
 			stopped = true;
-			for (const request of pending.values()) request.reject(new Error("The assistant stopped."));
-			pending.clear();
+			rejectPending(new Error("The assistant stopped."));
 			resolve(code);
 		};
 		child.once("exit", finish);

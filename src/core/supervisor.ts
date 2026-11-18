@@ -1,13 +1,15 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir, totalmem } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import systemPrompt from "../../agent/SYSTEM.md";
-import { continuePrompt, messageText, splitAttachments, withAttachments } from "../shared/attachments.ts";
+import type { ToolCollection } from "../../agent/extensions/tool-catalog.ts";
+import { continuePrompt, messageText, withAttachments } from "../shared/attachments.ts";
 import type { AgentEvent, CatalogModel, ChatList, ChatSummary, DialogResponse, ModelChoice, Settings, Status, Theme } from "../shared/types.ts";
 import { type Agent, startAgent } from "./agent.ts";
+import { writeFileAtomic } from "./files.ts";
 import { type LlamaServer, llamaBinary, startLlamaServer, stopStaleServer } from "./llama.ts";
-import { downloadWeightFile, findWeightFile, freeDiskBytes, getModel, modelChoices, pickModel, summarize, weightFiles } from "./models.ts";
-import { chatTitle, listChats, readMessages } from "./sessions.ts";
+import { downloadWeightFile, findWeightFile, freeDiskBytes, getModel, modelChoices, partialWeightBytes, pickModel, summarize, weightFiles } from "./models.ts";
+import { chatTitle, listChats, readAttachmentGrants, readMessages, removeAttachmentGrants, writeAttachmentGrants } from "./sessions.ts";
 import { generateTitle, TitleStore } from "./titles.ts";
 
 export interface SupervisorOptions {
@@ -35,14 +37,17 @@ interface LiveChat {
 	ready: Promise<void>;
 	cwd: string;
 	accessFile: string;
+	collection: ToolCollection;
 	/** Files the user attached in this chat; readable in addition to its folder. */
 	attached: Set<string>;
-	/** Session file, known once the first message has been sent. */
+	/** Session file that pi will write when the first reply is ready. */
 	path?: string;
 	title?: string;
 	startedAt: number;
 	/** A message has been sent and its reply is not finished. */
 	busy: boolean;
+	/** Stop was requested for the current reply. */
+	stopping: boolean;
 	/** The agent has begun working on that message. */
 	replying: boolean;
 	/** The latest reply stopped because the model ran out of room. */
@@ -82,6 +87,8 @@ export class Supervisor {
 	private readonly accessDir: string;
 	private readonly settingsFile: string;
 	private readonly sessionDir: string;
+	/** This run's logs: one folder per launch, so a crash's logs survive the next one. */
+	private readonly logDir: string;
 	private readonly live = new Map<string, LiveChat>();
 	private readonly unread = new Set<string>();
 	private foreground: string | undefined;
@@ -102,7 +109,7 @@ export class Supervisor {
 		this.settingsFile = join(options.dataDir, "settings.json");
 		this.sessionDir = join(options.dataDir, "sessions");
 		this.titles = new TitleStore(join(options.dataDir, "titles.json"));
-		mkdirSync(join(options.dataDir, "logs"), { recursive: true });
+		this.logDir = startLogs(join(options.dataDir, "logs"));
 		rmSync(this.accessDir, { recursive: true, force: true });
 		mkdirSync(this.accessDir, { recursive: true });
 
@@ -115,7 +122,7 @@ export class Supervisor {
 		this.settings = { workspace: options.defaultWorkspace, web: true, theme: "system", fullAccess: false, model: model.id };
 		try {
 			const saved = JSON.parse(readFileSync(this.settingsFile, "utf8")) as Partial<Settings>;
-			if (typeof saved.workspace === "string" && existsSync(saved.workspace)) this.settings.workspace = saved.workspace;
+			if (typeof saved.workspace === "string" && isDirectory(saved.workspace)) this.settings.workspace = saved.workspace;
 			if (saved.theme === "light" || saved.theme === "dark") this.settings.theme = saved.theme;
 			if (saved.fullAccess === true) this.settings.fullAccess = true;
 			if (!override) model = this.choices.find((choice) => choice.id === saved.model) ?? model;
@@ -140,14 +147,20 @@ export class Supervisor {
 			});
 			return;
 		}
-		const missing = weightFiles(this.model).filter((file) => !findWeightFile(file, this.modelsDir));
-		if (missing.length > 0) {
-			mkdirSync(this.modelsDir, { recursive: true });
-			this.setStatus({
-				phase: "needs-model",
-				model: summarize(this.model),
-				freeDiskBytes: await freeDiskBytes(this.modelsDir),
-			});
+		try {
+			const missing = weightFiles(this.model).filter((file) => !findWeightFile(file, this.modelsDir));
+			if (missing.length > 0) {
+				mkdirSync(this.modelsDir, { recursive: true });
+				this.setStatus({
+					phase: "needs-model",
+					model: summarize(this.model),
+					remainingBytes: missing.reduce((bytes, file) => bytes + file.size - partialWeightBytes(file, this.modelsDir), 0),
+					freeDiskBytes: await freeDiskBytes(this.modelsDir),
+				});
+				return;
+			}
+		} catch (error) {
+			this.setStatus({ phase: "error", message: "The model folder could not be opened.", detail: errorText(error) });
 			return;
 		}
 		await this.launch();
@@ -161,7 +174,7 @@ export class Supervisor {
 		const files = weightFiles(this.model);
 		const totalBytes = model.downloadBytes;
 		const received = new Map<string, number>();
-		for (const file of files) received.set(file.file, findWeightFile(file, this.modelsDir) ? file.size : 0);
+		for (const file of files) received.set(file.file, findWeightFile(file, this.modelsDir) ? file.size : partialWeightBytes(file, this.modelsDir));
 
 		let lastEmit = 0;
 		let lastBytes = 0;
@@ -197,7 +210,7 @@ export class Supervisor {
 		} catch (error) {
 			if (controller.signal.aborted) {
 				// A cancelled download keeps its partial file and resumes next time.
-				await this.start();
+				if (!this.shuttingDown) await this.start();
 				return;
 			}
 			this.setStatus({
@@ -216,9 +229,12 @@ export class Supervisor {
 		this.work?.abort();
 	}
 
-	async retry(): Promise<void> {
-		await this.stopProcesses();
-		await this.start();
+	retry(): Promise<void> {
+		return this.serial(async () => {
+			if (this.status.phase !== "error" || this.shuttingDown) return;
+			await this.stopProcesses();
+			await this.start();
+		});
 	}
 
 	models(): ModelChoice[] {
@@ -315,13 +331,14 @@ export class Supervisor {
 
 			const chat = await this.createChat(saved.cwd, saved.path);
 			chat.title = saved.title;
-			const messages = await chat.agent.getMessages();
-			// Files the user attached in this chat stay readable when it is reopened.
-			for (const message of messages as Array<{ role?: string; content?: unknown }>) {
-				if (message.role !== "user") continue;
-				for (const file of splitAttachments(messageText(message.content)).files) chat.attached.add(file);
+			// Read from the file rather than asked of pi: once pi has tidied a long
+			// conversation it holds only a summary of the start, and the window shows it all.
+			let messages: unknown[];
+			try {
+				messages = readMessages(saved.path);
+			} catch {
+				messages = await chat.agent.getMessages();
 			}
-			this.writeAccess(chat);
 			await this.show(chat);
 			return { id: chat.id, messages };
 		});
@@ -352,6 +369,7 @@ export class Supervisor {
 			}
 			if (dirname(path) === this.sessionDir && path.endsWith(".jsonl") && existsSync(path)) {
 				await this.options.removeFile(path);
+				removeAttachmentGrants(path);
 			}
 			this.unread.delete(path);
 			this.titles.delete(path);
@@ -359,9 +377,10 @@ export class Supervisor {
 		});
 	}
 
-	async prompt(chatId: string, text: string, files: string[]): Promise<void> {
+	async prompt(chatId: string, text: string, files: string[], collection: ToolCollection = "general"): Promise<void> {
 		const chat = this.live.get(chatId);
 		if (!chat) throw new Error("This chat is no longer active. Open it again from the list.");
+		if (chat.busy) throw new Error("This chat is still working. Wait for it to finish, or stop it first.");
 		// One reply at a time: the model server answers a single request, and a
 		// second chat would only sit waiting behind the first.
 		if ([...this.live.values()].some((other) => other.busy && other.id !== chatId)) {
@@ -369,29 +388,44 @@ export class Supervisor {
 		}
 		// The model server answers one request at a time; a title can wait, a message should not.
 		this.titling?.abort();
-		for (const file of files) chat.attached.add(file);
-		if (files.length > 0) this.writeAccess(chat);
 		if (!chat.title) chat.opening = { request: text };
 		chat.title ??= chatTitle(text, files);
 		chat.reply = "";
 		chat.busy = true;
+		chat.stopping = false;
 		chat.cutShort = false;
 		chat.continuations = 0;
 		chat.request = text;
 		this.emitChats();
 		try {
 			await chat.ready;
+			if (!this.live.has(chat.id)) throw new Error("This chat is no longer active.");
+			if (chat.stopping) {
+				this.settled(chat, { type: "agent_settled" }, { type: "desk_cancelled" });
+				return;
+			}
+			if (files.length > 0) {
+				const attached = new Set([...chat.attached, ...files.map((file) => realpathSync(file))]);
+				if (!chat.path) throw new Error("The assistant could not find the session file for this chat.");
+				writeAttachmentGrants(chat.path, attached);
+				chat.attached = attached;
+			}
+			chat.collection = collection;
+			this.writeAccess(chat);
 			await chat.agent.prompt(withAttachments(text, files));
 		} catch (error) {
 			chat.busy = false;
 			this.emitChats();
 			throw error;
 		}
-		if (!chat.path) void this.resolvePath(chat);
 	}
 
 	async stopReply(chatId: string): Promise<void> {
-		await this.live.get(chatId)?.agent.abort();
+		const chat = this.live.get(chatId);
+		if (!chat?.busy) return;
+		chat.stopping = true;
+		await chat.ready;
+		if (chat.busy && this.live.has(chatId)) await chat.agent.abort();
 	}
 
 	answerDialog(chatId: string, id: string, response: DialogResponse): void {
@@ -428,10 +462,11 @@ export class Supervisor {
 	setWorkspace(workspace: string): Promise<void> {
 		return this.serial(async () => {
 			if (workspace === this.settings.workspace) return;
+			if (!isDirectory(workspace)) throw new Error("That folder is no longer available.");
 			this.settings = { ...this.settings, workspace };
 			this.saveSettings();
 			const current = this.foregroundChat();
-			if (this.status.phase === "ready" && (!current || !current.title)) {
+			if (this.status.phase === "ready" && !current?.title) {
 				await this.show(this.startChat(workspace));
 			}
 		});
@@ -439,13 +474,17 @@ export class Supervisor {
 
 	/** Whether the renderer may ask the OS to open this path. */
 	canOpen(path: string): boolean {
+		// Compared as it is on disk, so neither ".." nor a link can lead out of a folder.
+		const target = realPath(resolve(path));
 		for (const chat of this.live.values()) {
-			if (path === chat.cwd || path.startsWith(`${chat.cwd}/`) || chat.attached.has(path)) return true;
+			const cwd = realPath(chat.cwd);
+			if (target === cwd || target.startsWith(cwd === "/" ? cwd : `${cwd}/`) || chat.attached.has(target)) return true;
 		}
 		// With full access the assistant can save elsewhere in the home folder; the
 		// guard keeps it out of hidden folders, ~/Library and app bundles, and so does this.
-		if (this.settings.fullAccess && path.startsWith(`${homedir()}/`)) {
-			const parts = path.slice(homedir().length + 1).split("/");
+		const home = realPath(homedir());
+		if (this.settings.fullAccess && target.startsWith(`${home}/`)) {
+			const parts = target.slice(home.length + 1).split("/");
 			return parts[0] !== "Library" && !parts.some((part) => part.startsWith(".") || part.toLowerCase().endsWith(".app"));
 		}
 		return false;
@@ -473,7 +512,7 @@ export class Supervisor {
 				model: this.model,
 				weightsPath,
 				mmprojPath: this.model.mmproj ? findWeightFile(this.model.mmproj, this.modelsDir) : undefined,
-				logFile: join(this.options.dataDir, "logs", "llama.log"),
+				logFile: join(this.logDir, "llama.log"),
 				pidFile,
 				signal: controller.signal,
 			});
@@ -522,15 +561,17 @@ export class Supervisor {
 		if (!llama) throw new Error("The assistant is not ready yet.");
 		const id = `chat-${++this.nextChatId}`;
 		const accessFile = join(this.accessDir, `${id}.json`);
-		const logFile = join(this.options.dataDir, "logs", `agent-${id}.log`);
+		const logFile = join(this.logDir, `agent-${id}.log`);
 		const chat: LiveChat = {
 			id,
 			cwd,
 			accessFile,
-			attached: new Set(),
+			collection: "general",
+			attached: sessionPath ? readAttachmentGrants(sessionPath) : new Set(),
 			path: sessionPath,
 			startedAt: Date.now(),
 			busy: false,
+			stopping: false,
 			replying: false,
 			cutShort: false,
 			continuations: 0,
@@ -563,7 +604,7 @@ export class Supervisor {
 				}
 				// Only a settle that follows a start ends the reply.
 				if (event.type === "agent_settled" && chat.replying) {
-					if (chat.cutShort && chat.continuations < MAX_CONTINUATIONS) {
+					if (!chat.stopping && chat.cutShort && chat.continuations < MAX_CONTINUATIONS) {
 						// The model ran out of room mid-reply. pi has tidied the
 						// conversation by now, so carry on without bothering the user.
 						chat.cutShort = false;
@@ -571,12 +612,11 @@ export class Supervisor {
 						void this.continueReply(chat);
 						return;
 					}
-					if (chat.cutShort) this.options.onAgentEvent(id, { type: "desk_cut_short" });
-					this.options.onAgentEvent(id, event);
-					void this.settled(chat);
+					const notice = chat.cutShort ? { type: chat.stopping ? "desk_cancelled" : "desk_cut_short" } : undefined;
+					this.settled(chat, event, notice);
 					return;
 				}
-				this.options.onAgentEvent(id, event);
+				this.options.onAgentEvent(id, slim(event));
 			},
 		});
 		this.live.set(id, chat);
@@ -592,9 +632,14 @@ export class Supervisor {
 		});
 
 		// The first command returns once pi has loaded its extensions and model.
-		chat.ready = (sessionPath ? chat.agent.switchSession(sessionPath) : chat.agent.newSession()).catch((error) => {
-			throw new Error(`The assistant could not start. ${tail(logFile) || errorText(error)}`);
-		});
+		const starting = sessionPath ? chat.agent.switchSession(sessionPath) : chat.agent.newSession();
+		chat.ready = starting
+			.then(async () => {
+				chat.path ??= await chat.agent.getSessionFile();
+			})
+			.catch((error) => {
+				throw new Error(`The assistant could not start. ${tail(logFile) || errorText(error)}`);
+			});
 		// A failed start is reported to whoever waits on `ready`; nobody may be waiting yet.
 		chat.ready.catch(() => undefined);
 		return chat;
@@ -626,22 +671,21 @@ export class Supervisor {
 			await chat.agent.prompt(continuePrompt(chat.request));
 		} catch {
 			if (!this.live.has(chat.id)) return;
-			this.options.onAgentEvent(chat.id, { type: "desk_cut_short" });
-			this.options.onAgentEvent(chat.id, { type: "agent_settled" });
-			void this.settled(chat);
+			this.settled(chat, { type: "agent_settled" }, { type: chat.stopping ? "desk_cancelled" : "desk_cut_short" });
 		}
 	}
 
-	/** A reply finished: record where the chat is saved and flag it if nobody was watching. */
-	private async settled(chat: LiveChat): Promise<void> {
+	/** A reply finished: release the model and flag the chat if nobody was watching. */
+	private settled(chat: LiveChat, event: AgentEvent, notice?: AgentEvent): void {
 		chat.replying = false;
-		await this.resolvePath(chat);
 		chat.busy = false;
-		if (chat.path && chat.id !== this.foreground) this.unread.add(chat.path);
+		if (chat.path && chat.id !== this.foreground && existsSync(chat.path)) this.unread.add(chat.path);
 		this.emitChats();
+		if (notice) this.options.onAgentEvent(chat.id, notice);
+		this.options.onAgentEvent(chat.id, event);
 		// Before the reap: a chat left behind is closed there, but its title can still be written.
 		void this.nameChat(chat);
-		await this.serial(() => this.reap());
+		void this.serial(() => this.reap());
 	}
 
 	/**
@@ -652,7 +696,7 @@ export class Supervisor {
 	private async nameChat(chat: LiveChat): Promise<void> {
 		const { path } = chat;
 		const llama = this.llama;
-		if (!path || !llama || chat.titleTried || this.titles.get(path) || this.titling) return;
+		if (!path || !llama || chat.stopping || chat.titleTried || this.titles.get(path) || this.titling || !existsSync(path)) return;
 		if ([...this.live.values()].some((other) => other.busy)) return;
 		// A chat reopened from disk is titled from its first line alone: its latest reply may be about anything.
 		if (chat.opening) chat.opening.reply ??= chat.reply;
@@ -673,16 +717,6 @@ export class Supervisor {
 			if (!titling.signal.aborted) chat.titleTried = true;
 		} finally {
 			if (this.titling === titling) this.titling = undefined;
-		}
-	}
-
-	private async resolvePath(chat: LiveChat): Promise<void> {
-		if (chat.path) return;
-		try {
-			chat.path = await chat.agent.getSessionFile();
-			if (chat.path) this.emitChats();
-		} catch {
-			// The agent went away; the chat list falls back to what is on disk.
 		}
 	}
 
@@ -710,17 +744,18 @@ export class Supervisor {
 		this.live.clear();
 		this.foreground = undefined;
 		this.llama = undefined;
+		if (chats.length > 0 && !this.shuttingDown) this.emitChats();
 		await Promise.all(chats.map((chat) => chat.agent.stop()));
 		await llama?.stop();
 	}
 
 	private writeAccess(chat: LiveChat): void {
-		const access = { roots: [chat.cwd], files: [...chat.attached], web: this.settings.web, full: this.settings.fullAccess };
-		writeFileSync(chat.accessFile, JSON.stringify(access, undefined, "\t"), { mode: 0o600 });
+		const access = { roots: [chat.cwd], files: [...chat.attached], web: this.settings.web, full: this.settings.fullAccess, collection: chat.collection };
+		writeFileAtomic(chat.accessFile, JSON.stringify(access, undefined, "\t"), { mode: 0o600 });
 	}
 
 	private saveSettings(): void {
-		writeFileSync(this.settingsFile, JSON.stringify({ workspace: this.settings.workspace, theme: this.settings.theme, fullAccess: this.settings.fullAccess, model: this.settings.model }, undefined, "\t"));
+		writeFileAtomic(this.settingsFile, JSON.stringify({ workspace: this.settings.workspace, theme: this.settings.theme, fullAccess: this.settings.fullAccess, model: this.settings.model }, undefined, "\t"));
 		this.options.onSettings(this.settings);
 	}
 
@@ -730,10 +765,52 @@ export class Supervisor {
 	}
 }
 
+/** Launches whose logs are kept, this one included. */
+const KEPT_RUNS = 10;
+
+/** Makes a log folder for this launch, named by the time, and removes those of older launches beyond the last few. */
+function startLogs(logsDir: string): string {
+	mkdirSync(logsDir, { recursive: true });
+	const dir = join(logsDir, new Date().toISOString().replace(/[:.]/g, "-"));
+	mkdirSync(dir, { recursive: true });
+	try {
+		const runs = readdirSync(logsDir, { withFileTypes: true })
+			.filter((entry) => entry.isDirectory() && /^\d{4}-\d{2}-\d{2}T/.test(entry.name))
+			.map((entry) => entry.name)
+			.sort();
+		for (const old of runs.slice(0, -KEPT_RUNS)) rmSync(join(logsDir, old), { recursive: true, force: true });
+		// Logs from versions that kept them all in one folder.
+		for (const entry of readdirSync(logsDir)) if (entry.endsWith(".log")) rmSync(join(logsDir, entry), { force: true });
+	} catch {
+		// Old logs that cannot be cleared do no harm.
+	}
+	return dir;
+}
+
 /** INHOUSE_CONTEXT shrinks the context window, to test what happens when it fills up. */
 function sized(model: CatalogModel): CatalogModel {
 	const context = Number(process.env.INHOUSE_CONTEXT);
 	return context > 0 ? { ...model, contextWindow: context, maxTokens: Math.min(model.maxTokens, Math.floor(context / 4)) } : model;
+}
+
+/**
+ * Each streamed piece of a reply carries the whole reply so far, twice (as
+ * `message` and as `partial`). Passed on as is, a long reply would cost more
+ * with every word; only the new piece is needed.
+ */
+function slim(event: AgentEvent): AgentEvent {
+	if (event.type !== "message_update" || typeof event.assistantMessageEvent !== "object" || !event.assistantMessageEvent) return event;
+	const { partial: _partial, ...piece } = event.assistantMessageEvent as Record<string, unknown>;
+	return { type: event.type, assistantMessageEvent: piece };
+}
+
+/** The path with links resolved, or as given when nothing is there. */
+function realPath(path: string): string {
+	try {
+		return realpathSync(path);
+	} catch {
+		return path;
+	}
 }
 
 function isDirectory(path: string): boolean {

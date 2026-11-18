@@ -1,8 +1,9 @@
-import { type DragEvent, type KeyboardEvent, useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { type DragEvent, Fragment, type KeyboardEvent, useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import type { ToolCollection } from "../../agent/extensions/tool-catalog.ts";
 import type { ChatList, ChatSummary, DeskApi, DialogResponse, Settings, Status } from "../shared/types.ts";
 import { ArrowUpIcon, ComposeIcon, FolderIcon, GlobeIcon, ModelPicker, PlusIcon, ProjectPicker, Sidebar, SidebarIcon, StopIcon } from "./chrome.tsx";
-import { DialogSheet, fileName, Logo, Markdown, MessageMeta, readableText, Setup, Spinner, Thought, ToolRow, useSlidingText } from "./components.tsx";
+import { DialogSheet, fileName, Logo, Markdown, MessageMeta, readableText, Setup, Spinner, Steps, Thought, ToolRow, useSlidingText } from "./components.tsx";
 import { type ChatAction, type ChatState, chatReducer, chatsReducer, initialChat, type Item } from "./state.ts";
 import { button, card, chip, cn, ghostButton, iconButton, primaryButton } from "./ui.ts";
 
@@ -12,8 +13,73 @@ declare global {
 	}
 }
 
+type UserItem = Extract<Item, { kind: "user" }>;
+type AssistantItem = Extract<Item, { kind: "assistant" }>;
+/** One line of a turn: an assistant message's reasoning, its text, or a tool step or notice. */
+type Piece = { part: "thought" | "text"; item: AssistantItem } | { part: "other"; item: Exclude<Item, { kind: "user" | "assistant" }> };
+interface Turn {
+	key: string;
+	user?: UserItem;
+	/** What the assistant did before its closing reply: reasoning, tools, remarks along the way. */
+	steps: Piece[];
+	/** The closing reply, once it has started. */
+	reply?: AssistantItem;
+	/** Anything after the reply, such as "Stopped." */
+	after: Piece[];
+}
+
+/**
+ * Splits the conversation into turns, each a message from the user, the steps
+ * the assistant took, and its closing reply: the last text with no tool call after it.
+ */
+function toTurns(items: Item[]): Turn[] {
+	const turns: Turn[] = [];
+	let user: UserItem | undefined;
+	let pieces: Piece[] = [];
+	const close = () => {
+		if (user || pieces.length > 0) {
+			let final = pieces.findLastIndex((piece) => piece.part === "text" && !piece.item.callsTool && readableText(piece.item.text) !== "");
+			if (final !== -1 && pieces.slice(final + 1).some((piece) => piece.item.kind === "tool")) final = -1;
+			const reply = pieces[final];
+			turns.push({
+				key: user?.id ?? pieces[0]?.item.id ?? "",
+				user,
+				steps: reply ? pieces.slice(0, final) : pieces,
+				reply: reply?.part === "text" ? reply.item : undefined,
+				after: reply ? pieces.slice(final + 1) : [],
+			});
+		}
+		pieces = [];
+	};
+	for (const item of items) {
+		if (item.kind === "user") {
+			close();
+			user = item;
+		} else if (item.kind === "assistant") {
+			if (item.thinking || item.thought) pieces.push({ part: "thought", item });
+			if (readableText(item.text) || (!item.done && !item.thinking)) pieces.push({ part: "text", item });
+		} else {
+			pieces.push({ part: "other", item });
+		}
+	}
+	close();
+	return turns;
+}
+
+/**
+ * The one line the steps fold into, such as "Used 3 tools". It never starts
+ * with "Thought", so it reads apart from the reasoning lines inside it.
+ */
+function stepsLabel(steps: Piece[]): string {
+	const tools = steps.filter((piece) => piece.item.kind === "tool").length;
+	if (tools > 0) return `Used ${tools} ${tools === 1 ? "tool" : "tools"}`;
+	const thoughts = steps.filter((piece) => piece.part === "thought").length;
+	return thoughts > 1 ? `Reasoned in ${thoughts} parts` : "Show steps";
+}
+
 interface Starter {
 	title: string;
+	collection: ToolCollection;
 	/** Number of files to ask for before sending. */
 	files?: number;
 	prompt: string;
@@ -22,16 +88,19 @@ interface Starter {
 const STARTERS: Starter[] = [
 	{
 		title: "Summarise a document",
+		collection: "documents",
 		files: 1,
 		prompt: "Summarise the attached document. Give the main points, any decisions, and any actions with owners and dates.",
 	},
 	{
 		title: "Compare two documents",
+		collection: "documents",
 		files: 2,
-		prompt: "Compare the attached documents. Show what is the same, what differs and anything that conflicts, in a table.",
+		prompt: "Read both attached files, one at a time. Compare what stayed the same and what changed or conflicts in a table. Name both files in the column headers. Cite the line numbers before │ for the changed items.",
 	},
-	{ title: "Research a topic", prompt: "Research this and give me a short briefing with sources: " },
-	{ title: "Draft an email", prompt: "Draft a short, polite email to [who] about [what]. " },
+	{ title: "Research a topic", collection: "research", prompt: "Research this and give me a short briefing with sources: " },
+	{ title: "Find a file", collection: "files", prompt: "Find a file in the shared folder: " },
+	{ title: "Draft an email", collection: "general", prompt: "Draft a short, polite email to [who] about [what]. " },
 ];
 
 function greeting(): string {
@@ -40,6 +109,11 @@ function greeting(): string {
 	if (hour < 12) return "Good morning";
 	if (hour < 18) return "Good afternoon";
 	return "Good evening";
+}
+
+/** A token count kept short: 84, 13.1k. */
+function formatTokens(count: number): string {
+	return count < 1000 ? String(count) : `${(count / 1000).toFixed(1).replace(/\.0$/, "")}k`;
 }
 
 function readCollapsed(): boolean {
@@ -56,6 +130,7 @@ function App() {
 	const [chats, setChats] = useState<ChatList>({ chats: [], foregroundCwd: "" });
 	const [conversations, dispatchChats] = useReducer(chatsReducer, {});
 	const [draft, setDraft] = useState("");
+	const [draftCollection, setDraftCollection] = useState<ToolCollection>("general");
 	const [files, setFiles] = useState<string[]>([]);
 	const [dragging, setDragging] = useState(false);
 	const [collapsed, setCollapsed] = useState(readCollapsed);
@@ -84,7 +159,9 @@ function App() {
 			window.desk.onFullscreen(setFullscreen),
 			window.desk.onAgentEvent((chatId, event) => dispatchChats({ type: "chat", chatId, action: { type: "agent", event, at: Date.now() } })),
 		];
-		return () => unsubscribe.forEach((off) => off());
+		return () => {
+			for (const off of unsubscribe) off();
+		};
 	}, []);
 
 	// Scrollbars appear only while something is scrolling: mark the scrolling
@@ -134,6 +211,7 @@ function App() {
 	}, [chats]);
 
 	// Follow new output unless the user has scrolled up to read.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs whenever the conversation changes
 	useEffect(() => {
 		const element = scroller.current;
 		if (element && pinned.current) element.scrollTop = element.scrollHeight;
@@ -148,6 +226,7 @@ function App() {
 	const empty = chat.items.length === 0;
 	// Stay at the latest message while the conversation's box changes height, as
 	// it does when the strip above it grows to hold a title.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the box is replaced when these change, so it is observed again
 	useEffect(() => {
 		const element = scroller.current;
 		if (!element) return;
@@ -158,6 +237,7 @@ function App() {
 		return () => observer.disconnect();
 	}, [ready, empty]);
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the box is sized again when its text changes or it moves
 	useEffect(() => {
 		const element = input.current;
 		if (!element) return;
@@ -177,15 +257,16 @@ function App() {
 	};
 
 	const send = useCallback(
-		async (text: string, attached: string[]) => {
+		async (text: string, attached: string[], collection: ToolCollection) => {
 			const message = text.trim();
 			if (!message || chat.busy || busyElsewhere || !ready || !chatId || preview) return;
 			pinned.current = true;
 			dispatch({ type: "user", text: message, files: attached, at: Date.now() });
 			setDraft("");
+			setDraftCollection("general");
 			setFiles([]);
 			try {
-				await window.desk.prompt(chatId, message, attached);
+				await window.desk.prompt(chatId, message, attached, collection);
 			} catch (error) {
 				dispatch({ type: "failed", text: error instanceof Error ? error.message : "The message could not be sent." });
 			}
@@ -198,25 +279,28 @@ function App() {
 	const runStarter = async (starter: Starter) => {
 		if (!starter.files) {
 			setDraft(starter.prompt);
+			setDraftCollection(starter.collection);
 			input.current?.focus();
 			return;
 		}
-		const picked = await window.desk.pickFiles();
-		if (picked.length === 0) return;
-		if (picked.length < starter.files) {
+		const picked = files.length < starter.files ? await window.desk.pickFiles() : [];
+		const attached = [...new Set([...files, ...picked])];
+		if (attached.length === 0) return;
+		if (attached.length < starter.files) {
 			// Not enough files yet: keep them and let the user add the rest.
 			addFiles(picked);
 			setDraft(starter.prompt);
+			setDraftCollection(starter.collection);
 			input.current?.focus();
 			return;
 		}
-		await send(starter.prompt, picked);
+		await send(starter.prompt, attached, starter.collection);
 	};
 
 	const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
 		if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
 			event.preventDefault();
-			void send(draft, files);
+			void send(draft, files, draftCollection);
 		}
 	};
 
@@ -312,11 +396,14 @@ function App() {
 	const last = visible.at(-1);
 	const waiting = chat.busy && !chat.dialog && (!last || last.kind === "user" || (last.kind === "tool" && last.status !== "running"));
 	const recentFolders = [...new Set([settings.workspace, ...chats.chats.map((saved) => saved.cwd)])];
-	const modelName = "model" in status ? status.model.name : "";
+	const model = "model" in status ? status.model : undefined;
 
 	const slidingTitle = useSlidingText<HTMLHeadingElement>();
 	/** Shown above the conversation once the chat has something in it. */
 	const chatTitle = ready && !empty ? chats.chats.find((saved) => saved.key === activeKey)?.title : undefined;
+	/** How much of the model's room the chat on screen takes up, known once it has a reply. */
+	const contextWindow = status.phase === "ready" ? status.model.contextWindow : 0;
+	const context = ready && !empty && chat.context !== undefined && contextWindow > 0 ? chat.context : undefined;
 
 	const roundButton = "grid size-8 place-items-center !rounded-full !p-0";
 	const composer = (
@@ -353,7 +440,10 @@ function App() {
 					value={draft}
 					disabled={!ready}
 					placeholder={busyElsewhere ? "Another chat is still working…" : empty ? "Ask anything, or drop a file here" : "Reply…"}
-					onChange={(event) => setDraft(event.target.value)}
+					onChange={(event) => {
+						setDraft(event.target.value);
+						if (!event.target.value) setDraftCollection("general");
+					}}
 					onKeyDown={onKeyDown}
 				/>
 				<div className="mt-2 flex items-center justify-between">
@@ -403,7 +493,7 @@ function App() {
 								aria-label="Send"
 								title={busyElsewhere ? "Another chat is still working" : "Send"}
 								disabled={!draft.trim() || !ready || busyElsewhere || preview !== undefined}
-								onClick={() => void send(draft, files)}
+								onClick={() => void send(draft, files, draftCollection)}
 							>
 								<ArrowUpIcon />
 							</button>
@@ -436,12 +526,13 @@ function App() {
 					</span>
 				)}
 				</div>
-				<ModelPicker name={modelName} current={settings.model} disabled={!ready || chat.busy || busyElsewhere} onChoose={(id) => void switchModel(id)} />
+				<ModelPicker label={model?.trait ?? ""} description={model?.description ?? ""} current={settings.model} disabled={!ready || chat.busy || busyElsewhere} onChoose={(id) => void switchModel(id)} />
 			</div>
 		</div>
 	);
 
 	return (
+		// biome-ignore lint/a11y/noStaticElementInteractions: files can be dropped anywhere on the window; the + button does the same for keyboards
 		<div
 			className="flex h-full"
 			onDragOver={(event) => {
@@ -483,7 +574,7 @@ function App() {
 				<div
 					className={cn(
 						"drag flex shrink-0 items-center gap-2 pr-6 transition-[height] duration-200 ease-out",
-						collapsed || chatTitle ? "h-12" : "h-7",
+						collapsed || chatTitle || context !== undefined ? "h-12" : "h-7",
 						collapsed ? (fullscreen ? "pl-2.5" : "pl-[84px]") : "pl-6",
 					)}
 				>
@@ -509,9 +600,23 @@ function App() {
 							{chatTitle}
 						</h1>
 					)}
+					{context !== undefined && (
+						<span
+							className="no-drag ml-auto shrink-0 animate-[fade-in_0.25s_ease-out] text-[0.8rem] text-muted tabular-nums"
+							data-testid="context"
+							title={`This chat uses ${context.toLocaleString()} of the model’s ${contextWindow.toLocaleString()} tokens. When it fills up, older messages are summarised to make room.`}
+						>
+							{formatTokens(context)} / {formatTokens(contextWindow)}
+						</span>
+					)}
 				</div>
 				{!ready ? (
 					<Setup status={status as Exclude<Status, { phase: "ready" }>} />
+				) : !chatId && !preview ? (
+					<div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
+						<p role="status" className="text-muted">The assistant for this chat stopped. Reopen the chat from the sidebar or start a new one.</p>
+						<button type="button" className={primaryButton} onClick={() => void newChat()}>Start a new chat</button>
+					</div>
 				) : empty ? (
 					// Auto margins above the greeting and the footnote centre the group between them.
 					<div className="flex flex-1 flex-col items-center overflow-y-auto px-6 py-4">
@@ -547,45 +652,63 @@ function App() {
 							}}
 						>
 							<div className="mx-auto flex max-w-[720px] flex-col gap-3 pb-8" data-testid="thread">
-								{visible.map((item) => {
-									if (item.kind === "user") {
-										return (
-											<div className="flex max-w-[85%] flex-col gap-1 self-end" data-testid="user-message" key={item.id}>
-												{/* self-end: the bubble hugs its text instead of stretching to the width of the time line below. */}
-												<div className="self-end rounded-[14px] bg-bubble px-3.5 py-2">
-													{item.files.length > 0 && (
-														<div className="mb-1.5 flex flex-wrap gap-1.5">
-															{item.files.map((file) => (
-																<span className={cn(chip, "!bg-surface")} key={file} title={file}>
-																	<span className="truncate">{fileName(file)}</span>
-																</span>
-															))}
-														</div>
-													)}
-													<p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{item.text}</p>
+								{toTurns(visible).map((turn) => {
+									const renderPiece = (piece: Piece) => {
+										if (piece.part === "thought") {
+											const item = piece.item;
+											return <Thought text={item.thought} active={item.thinking} ms={item.thoughtMs} key={`${item.id}-thought`} />;
+										}
+										if (piece.part === "text") {
+											const item = piece.item;
+											return (
+												<div className="flex max-w-full min-w-0 flex-col gap-2" data-testid="assistant-message" key={item.id}>
+													{readableText(item.text) ? <Markdown text={item.text} /> : <p className="text-muted">Writing…</p>}
+													{finalReplies.has(item.id) && <MessageMeta time={item.time} text={readableText(item.text)} align="start" />}
 												</div>
-												<MessageMeta time={item.time} text={item.text} align="end" />
-											</div>
-										);
-									}
-									if (item.kind === "assistant") {
+											);
+										}
+										if (piece.part !== "other") return null;
+										const item = piece.item;
+										if (item.kind === "tool") return <ToolRow item={item} workspace={workspace} key={item.id} />;
 										return (
-											<div className="flex max-w-full min-w-0 flex-col gap-2" data-testid="assistant-message" key={item.id}>
-												{(item.thinking || item.thought) && <Thought text={item.thought} active={item.thinking} ms={item.thoughtMs} />}
-												{readableText(item.text) ? (
-													<Markdown text={item.text} />
-												) : (
-													!item.done && !item.thinking && <p className="text-muted">Writing…</p>
-												)}
-												{finalReplies.has(item.id) && <MessageMeta time={item.time} text={readableText(item.text)} align="start" />}
-											</div>
+											<p className={cn("text-[0.9rem]", item.tone === "error" ? "text-danger" : "text-muted")} key={item.id}>
+												{item.text}
+											</p>
 										);
-									}
-									if (item.kind === "tool") return <ToolRow item={item} workspace={workspace} key={item.id} />;
+									};
+									const user = turn.user;
 									return (
-										<p className={cn("text-[0.9rem]", item.tone === "error" ? "text-danger" : "text-muted")} key={item.id}>
-											{item.text}
-										</p>
+										<Fragment key={turn.key}>
+											{user && (
+												<div className="flex max-w-[85%] flex-col gap-1 self-end" data-testid="user-message" key={user.id}>
+													{/* self-end: the bubble hugs its text instead of stretching to the width of the time line below. */}
+													<div className="self-end rounded-[14px] bg-bubble px-3.5 py-2">
+														{user.files.length > 0 && (
+															<div className="mb-1.5 flex flex-wrap gap-1.5">
+																{user.files.map((file) => (
+																	<span className={cn(chip, "!bg-surface")} key={file} title={file}>
+																		<span className="truncate">{fileName(file)}</span>
+																	</span>
+																))}
+															</div>
+														)}
+														<p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{user.text}</p>
+													</div>
+													<MessageMeta time={user.time} text={user.text} align="end" />
+												</div>
+											)}
+											{/* Steps show as they happen and fold away as soon as the closing reply starts.
+											    Reasoning alone is already one line that opens on click, so it is not folded again. */}
+											{turn.steps.length === 1 && turn.steps[0]?.part === "thought" ? (
+												renderPiece(turn.steps[0])
+											) : turn.steps.length > 0 && (
+												<Steps folded={turn.reply !== undefined} label={stepsLabel(turn.steps)} key="steps">
+													{turn.steps.map(renderPiece)}
+												</Steps>
+											)}
+											{turn.reply && renderPiece({ part: "text", item: turn.reply })}
+											{turn.after.map(renderPiece)}
+										</Fragment>
 									);
 								})}
 								{(waiting || chat.activity) && (

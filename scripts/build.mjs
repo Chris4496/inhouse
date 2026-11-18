@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Bundles the main process, preload script, renderer, smoke test and benchmark into dist/, and compiles the Tailwind stylesheet. */
+/** Bundles the main process, preload script, renderer, smoke tests and benchmark into dist/, and compiles the Tailwind stylesheet. */
 
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, rmSync } from "node:fs";
@@ -24,6 +24,8 @@ const node = { ...shared, platform: "node", target: "node22", format: "cjs", ext
 await Promise.all([
 	build({ ...node, entryPoints: ["src/main/main.ts"], outfile: "dist/main.js" }),
 	build({ ...node, entryPoints: ["src/preload/preload.ts"], outfile: "dist/preload.js" }),
+	// Loaded by main.js only for `npm run smoke:ui`; electron-builder leaves it out of the app.
+	build({ ...node, entryPoints: ["src/main/smoke-ui.ts"], outfile: "dist/smoke-ui.js" }),
 	build({ ...node, entryPoints: ["src/core/smoke.ts"], outfile: "dist/smoke.js" }),
 	build({ ...node, entryPoints: ["src/core/bench.ts"], outfile: "dist/bench.js" }),
 	build({

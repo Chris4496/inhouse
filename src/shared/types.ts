@@ -1,5 +1,7 @@
 /** Types shared by the supervisor, the Electron main process and the renderer. */
 
+import type { ToolCollection } from "../../agent/extensions/tool-catalog.ts";
+
 export interface WeightFile {
 	repo: string;
 	revision: string;
@@ -13,8 +15,10 @@ export interface CatalogModel {
 	name: string;
 	/** Tiers of one model share a family; the app offers the best tier the machine can run. */
 	family: string;
-	/** One word telling the user what the model is good at, such as "Fast". */
-	trait?: string;
+	/** What the user sees in place of the model's name. */
+	trait: "Smart" | "Fast";
+	/** A short line under the trait, saying what that means in practice. */
+	description: string;
 	/** Offered as a choice, but never picked on the user's behalf. */
 	optIn?: boolean;
 	minRamGb: number;
@@ -29,8 +33,11 @@ export interface CatalogModel {
 export interface ModelSummary {
 	id: string;
 	name: string;
-	trait?: string;
+	trait: "Smart" | "Fast";
+	description: string;
 	downloadBytes: number;
+	/** Tokens the model can hold in one conversation. */
+	contextWindow: number;
 }
 
 /** A model the user can switch to. */
@@ -41,7 +48,7 @@ export interface ModelChoice extends ModelSummary {
 
 export type Status =
 	| { phase: "checking" }
-	| { phase: "needs-model"; model: ModelSummary; freeDiskBytes: number | null }
+	| { phase: "needs-model"; model: ModelSummary; freeDiskBytes: number | null; remainingBytes: number }
 	| { phase: "downloading"; model: ModelSummary; receivedBytes: number; totalBytes: number; bytesPerSecond: number }
 	| { phase: "verifying"; model: ModelSummary }
 	| { phase: "starting"; step: "engine" | "assistant"; model: ModelSummary }
@@ -148,11 +155,12 @@ export interface DeskApi {
 	 */
 	previewChat(key: string): Promise<unknown[] | null>;
 	deleteChat(key: string): Promise<void>;
-	prompt(chatId: string, text: string, files: string[]): Promise<void>;
+	prompt(chatId: string, text: string, files: string[], collection?: ToolCollection): Promise<void>;
 	stop(chatId: string): Promise<void>;
 	answerDialog(chatId: string, id: string, response: DialogResponse): Promise<void>;
 
 	pickFiles(): Promise<string[]>;
+	/** The path of a file dropped on the window; a message may then attach it. */
 	pathForFile(file: File): string;
 	chooseWorkspace(): Promise<void>;
 	/** Switches to a folder used by an earlier chat. */
@@ -162,6 +170,7 @@ export interface DeskApi {
 	/** Turning it on asks the user to confirm first. */
 	setFullAccess(enabled: boolean): Promise<void>;
 	openWorkspace(): Promise<void>;
+	/** Opens a file the assistant can reach (a path may start with ~). Types that could run something are shown in Finder instead. */
 	openFile(path: string): Promise<void>;
 	copyText(text: string): Promise<void>;
 }

@@ -2,7 +2,7 @@
  * Runs a set of office tasks against one or more catalog models, checks the
  * results and times them.
  *
- *   npm run bench -- --models ling-3.0-tiny-q4,sharp-spark-x2.5-4b-q6 --runs 3
+ *   npm run bench -- --models ling-3.0-tiny-q4,sharp-spark-x2.6-4b-q6 --runs 3
  *
  * The tasks and their checks are data (bench/tasks.json, bench/workspace); see
  * bench/README.md. Like the smoke test this uses build/runtime and never
@@ -12,6 +12,7 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir, totalmem } from "node:os";
 import { join, resolve } from "node:path";
+import { isToolCollection } from "../../agent/extensions/tool-catalog.ts";
 import type { AgentEvent } from "../shared/types.ts";
 import { getModel, modelChoices } from "./models.ts";
 import { Supervisor } from "./supervisor.ts";
@@ -77,6 +78,9 @@ const only = option("tasks")?.split(",");
 const tasks = suite.tasks.filter((task) => !only || only.includes(task.id));
 const runs = Math.max(1, Number(option("runs") ?? 1));
 const modelIds = option("models")?.split(",") ?? modelChoices(totalmem()).map((model) => model.id);
+const requestedCollection = option("collection") ?? "general";
+if (!isToolCollection(requestedCollection)) throw new Error(`Unknown tool collection: ${requestedCollection}`);
+const collection = requestedCollection;
 
 // Everything happens in a throwaway folder, with a home folder of its own so
 // that the delete task fills a pretend Trash instead of the real one. The
@@ -212,7 +216,7 @@ async function benchModel(id: string): Promise<ModelResult> {
 						clearTimeout(timer);
 						done(started);
 					};
-					supervisor.prompt(chatId, task.prompt, (task.attach ?? []).map((file) => join(workspace, file))).catch(fail);
+					supervisor.prompt(chatId, task.prompt, (task.attach ?? []).map((file) => join(workspace, file)), collection).catch(fail);
 				});
 				const seconds = (Date.now() - state.started) / 1000;
 				current = undefined;
@@ -254,7 +258,7 @@ const seconds = (value: number): string => `${value.toFixed(1)}s`;
 
 function report(results: ModelResult[]): string {
 	const ran = results.filter((result) => !result.skipped);
-	const lines = [`# Inhouse benchmark`, "", `${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC · ${tasks.length} tasks · ${runs} run${runs > 1 ? "s" : ""} each · ${Math.round(totalmem() / 1024 ** 3)} GB of memory`, ""];
+	const lines = [`# Inhouse benchmark`, "", `${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC · ${collection} tools · ${tasks.length} tasks · ${runs} run${runs > 1 ? "s" : ""} each · ${Math.round(totalmem() / 1024 ** 3)} GB of memory`, ""];
 	for (const result of results.filter((entry) => entry.skipped)) lines.push(`${result.name} was skipped: ${result.skipped}.`, "");
 
 	lines.push("## Summary", "", `| | ${ran.map((result) => result.name).join(" | ")} |`, `| --- | ${ran.map(() => "---").join(" | ")} |`);
@@ -276,6 +280,7 @@ function report(results: ModelResult[]): string {
 		return (result.outcomes.reduce((sum, outcome) => sum + outcome.outputTokens, 0) / total).toFixed(1);
 	});
 	row("Tool calls refused or failed", (result) => String(result.outcomes.reduce((sum, outcome) => sum + outcome.toolErrors, 0)));
+	row("Tool calls per task, median", (result) => String(median(result.outcomes.map((outcome) => outcome.toolCalls))));
 	row("Time to load", (result) => seconds(result.loadSeconds ?? 0));
 
 	lines.push("", "## By task", "", "Passes out of runs, and the median time.", "", `| Task | ${ran.map((result) => result.name).join(" | ")} |`, `| --- | ${ran.map(() => "---").join(" | ")} |`);
@@ -316,7 +321,7 @@ async function main(): Promise<void> {
 	mkdirSync(out, { recursive: true });
 	const stamp = new Date().toISOString().slice(0, 19).replaceAll(":", "-");
 	writeFileSync(join(out, `${stamp}.md`), text);
-	writeFileSync(join(out, `${stamp}.json`), JSON.stringify({ runs, results }, undefined, "\t"));
+	writeFileSync(join(out, `${stamp}.json`), JSON.stringify({ collection, runs, results }, undefined, "\t"));
 	console.log(`\n${text}\nSaved to ${join(out, `${stamp}.md`)} (replies are in the .json next to it).`);
 }
 

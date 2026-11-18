@@ -1,6 +1,7 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { messageText, splitAttachments } from "../shared/attachments.ts";
+import { writeFileAtomic } from "./files.ts";
 
 const TITLE_LENGTH = 80;
 
@@ -84,13 +85,13 @@ interface Entry {
 	id?: string;
 	parentId?: string | null;
 	message?: unknown;
-	firstKeptEntryId?: string;
 }
 
 /**
- * The conversation in a pi session file, read the way pi loads it: the entries
- * leading up to the latest one and, once pi has tidied the conversation, only
- * those it kept.
+ * The conversation in a pi session file, as the user had it on screen: every
+ * message leading up to the latest entry. When pi tidies a long conversation
+ * (compaction) the model sees only a summary of the older part, but the file
+ * keeps every message, and so does this.
  */
 export function readMessages(path: string): unknown[] {
 	const byId = new Map<string, Entry>();
@@ -113,11 +114,28 @@ export function readMessages(path: string): unknown[] {
 		chain.push(entry);
 	}
 	chain.reverse();
-	let kept = chain;
-	const tidied = chain.findLastIndex((entry) => entry.type === "compaction");
-	if (tidied !== -1) {
-		const from = chain.findIndex((entry) => entry.id === chain[tidied]?.firstKeptEntryId);
-		kept = [...(from !== -1 && from < tidied ? chain.slice(from, tidied) : []), ...chain.slice(tidied + 1)];
+	return chain.flatMap((entry) => {
+		if (entry.type === "message" && entry.message) return [entry.message];
+		if (entry.type === "compaction") return [{ role: "deskCompaction" }];
+		return [];
+	});
+}
+
+/** File grants come from the picker or a drop, independently of the conversation text. */
+export function readAttachmentGrants(session: string): Set<string> {
+	try {
+		const files: unknown = JSON.parse(readFileSync(`${session}.attachments.json`, "utf8"));
+		if (Array.isArray(files)) return new Set(files.filter((file) => typeof file === "string" && isAbsolute(file)));
+	} catch {
+		// An older chat or an unreadable grants file has no saved grants.
 	}
-	return kept.flatMap((entry) => (entry.type === "message" && entry.message ? [entry.message] : []));
+	return new Set();
+}
+
+export function writeAttachmentGrants(session: string, files: Set<string>): void {
+	writeFileAtomic(`${session}.attachments.json`, JSON.stringify([...files]), { mode: 0o600 });
+}
+
+export function removeAttachmentGrants(session: string): void {
+	rmSync(`${session}.attachments.json`, { force: true });
 }

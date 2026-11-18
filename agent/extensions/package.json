@@ -5,6 +5,7 @@
 	"description": "Packages the app's pi extensions import besides pi itself. The bundle script installs them into build/runtime/agent.",
 	"dependencies": {
 		"defuddle": "0.19.2",
-		"linkedom": "0.18.13"
+		"linkedom": "0.18.13",
+		"undici": "8.12.4"
 	}
 }

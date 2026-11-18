@@ -1,11 +1,10 @@
 /**
- * Web search - cached DDGS metasearch results plus Defuddle markdown for top pages.
+ * Web search - DDGS result discovery, with optional extraction of top pages.
  *
  * No API key. DDGS handles provider failover; page cleanup uses fetch + Defuddle.
- * Install dependencies from the repo root:
- *   npm install --ignore-scripts --prefix .pi/extensions/web-search
- *   python3 -m venv .pi/extensions/web-search/.venv
- *   .pi/extensions/web-search/.venv/bin/python -m pip install -r .pi/extensions/web-search/requirements.txt
+ * Pages are fetched through safe-fetch.ts, which never reaches this computer
+ * or the local network. The app's bundled Python (PI_DDGS_PYTHON) runs DDGS;
+ * `npm run bundle` installs it.
  */
 
 import { existsSync } from "node:fs";
@@ -22,6 +21,8 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { loadAccess } from "../access.ts";
+import { safeFetch } from "../safe-fetch.ts";
 
 const DEFAULT_LIMIT = 3;
 const PER_RESULT_MAX_BYTES = 6 * 1024;
@@ -451,7 +452,7 @@ async function scrapeToMarkdown(url: string, signal: AbortSignal): Promise<strin
 
 	const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
 	const combined = AbortSignal.any([signal, timeout]);
-	const response = await fetch(parsed, {
+	const response = await safeFetch(parsed, {
 		signal: combined,
 		redirect: "follow",
 		headers: FETCH_HEADERS,
@@ -505,23 +506,23 @@ async function scrapeToMarkdown(url: string, signal: AbortSignal): Promise<strin
 	return markdown;
 }
 
-function formatResults(results: ScrapedResult[]): string {
+function formatResults(results: ScrapedResult[], discoveryOnly: boolean): string {
 	if (results.length === 0) return "No results found.";
 
 	const parts: string[] = [];
-	for (let i = 0; i < results.length; i++) {
-		const r = results[i]!;
+	for (const [i, r] of results.entries()) {
 		const lines = [`## Result ${i + 1}: ${r.title}`, `URL: ${r.url}`];
-		if (r.description) lines.push(`Description: ${r.description}`);
+		if (r.description) lines.push(`Description: ${truncateText(r.description, 800, 4)}`);
 		if (r.markdown) {
 			lines.push("", truncateText(r.markdown, PER_RESULT_MAX_BYTES, PER_RESULT_MAX_LINES));
 		} else if (r.error) {
 			lines.push("", `(no page content: ${r.error})`);
-		} else {
+		} else if (!discoveryOnly) {
 			lines.push("", "(no page content)");
 		}
 		parts.push(lines.join("\n"));
 	}
+	if (discoveryOnly) parts.push("Use read with a result URL to verify the page before citing it.");
 	return parts.join("\n\n---\n\n");
 }
 
@@ -529,8 +530,8 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "search",
 		label: "Search",
-		description: "Search the web and return cleaned markdown from the top results.",
-		promptSnippet: "Search the web and return page markdown",
+		description: "Search the web for titles, URLs, and snippets. Outside the Research collection, also fetch the top pages.",
+		promptSnippet: "Search the web for sources",
 		promptGuidelines: [
 			"Use search when you need current web information or online documentation.",
 			"Issue at most one search per turn. Do not retry in the same turn after no results or temporary unavailability.",
@@ -542,6 +543,7 @@ export default function (pi: ExtensionAPI) {
 
 		async execute(_toolCallId, params, signal, onUpdate) {
 			signal?.throwIfAborted();
+			const discoveryOnly = loadAccess().collection === "research";
 			if (!params.query.trim()) throw new Error("Search query must not be empty");
 			onUpdate?.({
 				content: [{ type: "text", text: "Searching..." }],
@@ -594,13 +596,13 @@ export default function (pi: ExtensionAPI) {
 				};
 			}
 
-			onUpdate?.({
-				content: [{ type: "text", text: "Fetching pages..." }],
-				details: { query: params.query, resultCount: pending.length, hits },
-			});
-
-			const scraped = await Promise.all(
-				pending.map(async (item) => {
+			let results = pending;
+			if (!discoveryOnly) {
+				onUpdate?.({
+					content: [{ type: "text", text: "Fetching pages..." }],
+					details: { query: params.query, resultCount: pending.length, hits },
+				});
+				results = await Promise.all(pending.map(async (item) => {
 					try {
 						const markdown = await scrapeToMarkdown(item.url, signal ?? AbortSignal.timeout(FETCH_TIMEOUT_MS));
 						return { ...item, markdown };
@@ -608,10 +610,10 @@ export default function (pi: ExtensionAPI) {
 						if (signal?.aborted) throw error;
 						return { ...item, error: errorMessage(error) };
 					}
-				}),
-			);
+				}));
+			}
 
-			const text = truncateHead(formatResults(scraped), {
+			const text = truncateHead(formatResults(results, discoveryOnly), {
 				maxLines: DEFAULT_MAX_LINES,
 				maxBytes: DEFAULT_MAX_BYTES,
 			}).content;
@@ -620,7 +622,7 @@ export default function (pi: ExtensionAPI) {
 				content: [{ type: "text" as const, text }],
 				details: {
 					query: params.query,
-					resultCount: scraped.length,
+					resultCount: results.length,
 					hits,
 					status: "ok",
 				} satisfies SearchDetails,

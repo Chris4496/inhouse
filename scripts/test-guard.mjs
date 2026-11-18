@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(join(ROOT, "build", "runtime", "agent", "package.json"));
@@ -34,8 +34,8 @@ writeFileSync(join(home, ".ssh", "id_ed25519"), "key");
 writeFileSync(join(home, "Documents", "report.txt"), "report");
 process.env.HOME = home;
 
-const ALL_TOOLS = ["read", "ls", "find", "search"];
-const PROMPT = "You are Inhouse.\n\nTools:\n- read: open a file.\n- search: search the web. One search per step.\n- ls: list a folder.";
+const ALL_TOOLS = ["read", "grep", "find", "ls", "write", "delete", "search", "ask"];
+const PROMPT = "You are Inhouse.\n\nTools:\n{{tools}}";
 
 function createHarness() {
 	const handlers = {};
@@ -78,6 +78,10 @@ const tests = {
 		const guarded = createHarness();
 		assert.equal(await guarded.call("read", { path: "notes.txt" }), undefined);
 		assert.equal(await guarded.call("ls", {}), undefined);
+	},
+	async "uses the built-in tools' file URL resolution"() {
+		const guarded = createHarness();
+		assert.equal(await guarded.call("grep", { path: pathToFileURL(join(workspace, "notes.txt")).href }), undefined);
 	},
 	async "refuses paths outside it, including through .. and symlink-free absolute paths"() {
 		const guarded = createHarness();
@@ -124,9 +128,9 @@ const tests = {
 		setAccess({ roots: [workspace], files: [], web: true });
 	},
 	async "full access is explained in the prompt"() {
-		const prompt = "Tools:\n- find, grep, ls: locate files and text inside the shared folder.\n- You can only reach the shared folder and files the user attached.";
+		const prompt = `${PROMPT}\n- You can only reach the shared folder and files the user attached.`;
 		const guarded = createHarness();
-		assert.equal(guarded.start(prompt), undefined);
+		assert.match(guarded.start(prompt).systemPrompt, /You can only reach/);
 		setAccess({ roots: [workspace], files: [], web: true, full: true });
 		const result = guarded.start(prompt);
 		assert.ok(!result.systemPrompt.includes("You can only reach") && result.systemPrompt.includes("stay off limits"));
@@ -181,6 +185,23 @@ const tests = {
 		assert.equal(await guarded.call("delete", { path: "~/Documents/report.txt" }), undefined);
 		setAccess({ roots: [workspace], files: [], web: true });
 	},
+	async "full access reads ordinary files but no hidden ones"() {
+		setAccess({ roots: [workspace], files: [], web: true, full: true });
+		const guarded = createHarness();
+		assert.equal(await guarded.call("read", { path: "~/Documents/report.txt" }), undefined);
+		for (const path of ["~/.ssh/id_ed25519", "~/.zsh_history", "~/.config/some-tool/token.json", "~/Documents/.env.local", "~/Library/Keychains"]) {
+			assert.match((await guarded.call("read", { path }))?.reason ?? "", /is protected/, path);
+		}
+		assert.equal(await guarded.call("read", { path: "~/Library/Mobile Documents/notes.txt" }), undefined);
+		setAccess({ roots: [workspace], files: [], web: true });
+	},
+	async "hidden files inside the shared folder stay readable"() {
+		writeFileSync(join(workspace, ".notes"), "x");
+		setAccess({ roots: [workspace], files: [], web: true, full: true });
+		assert.equal(await createHarness().call("read", { path: ".notes" }), undefined);
+		setAccess({ roots: [workspace], files: [], web: true });
+		rmSync(join(workspace, ".notes"));
+	},
 	async "folder listings are capped"() {
 		const guarded = createHarness();
 		const unlimited = {};
@@ -200,6 +221,9 @@ const tests = {
 		assert.equal(await guarded.call("read", { path: "https://example.com/page" }), undefined);
 		assert.equal((await guarded.call("read", { path: "http://127.0.0.1:8080/" })).block, true);
 		assert.equal((await guarded.call("read", { path: "http://192.168.1.1/" })).block, true);
+		for (const path of ["http://100.100.1.1/", "http://[::ffff:127.0.0.1]/", "http://2130706433/", "http://printer.local/", "http://router.lan./", "http://[fd00::1]/"]) {
+			assert.equal((await guarded.call("read", { path }))?.block, true, path);
+		}
 		setAccess({ roots: [workspace], files: [], web: false });
 		guarded.start();
 		assert.equal((await guarded.call("search", { query: "x" })).block, true);
@@ -210,7 +234,7 @@ const tests = {
 		const guarded = createHarness();
 		setAccess({ roots: [workspace], files: [], web: false });
 		const result = guarded.start();
-		assert.deepEqual(guarded.state.activeTools, ["read", "ls", "find"]);
+		assert.deepEqual(guarded.state.activeTools, ALL_TOOLS.filter((name) => name !== "search"));
 		assert.ok(!result.systemPrompt.includes("- search:") && result.systemPrompt.includes("- read:"));
 		assert.match(result.systemPrompt, /Turn on the Search button/);
 		assert.equal(result.message.display, false);
@@ -221,7 +245,39 @@ const tests = {
 		assert.match(back.message.content, /switched on again/);
 		assert.deepEqual(guarded.state.activeTools, ALL_TOOLS);
 		guarded.state.entries.push({ type: "custom_message", customType: back.message.customType });
-		assert.equal(guarded.start(), undefined);
+		assert.equal(guarded.start().message, undefined);
+	},
+	async "collections limit tool exposure without granting access"() {
+		const guarded = createHarness();
+		const access = { roots: [workspace], files: [], web: true };
+		try {
+			setAccess({ ...access, collection: "documents" });
+			const { systemPrompt } = guarded.start();
+			assert.deepEqual(guarded.state.activeTools, ["read", "find", "write", "ask"]);
+			assert.match(systemPrompt, /- read:/);
+			assert.doesNotMatch(systemPrompt, /- (search|delete):/);
+			assert.match((await guarded.call("delete", { path: "notes.txt" })).reason, /not offered/);
+			assert.match((await guarded.call("read", { path: join(temp, "secret.txt") })).reason, /outside/);
+
+			setAccess({ ...access, collection: "research" });
+			guarded.start();
+			assert.deepEqual(guarded.state.activeTools, ["read", "search", "ask"]);
+			setAccess({ ...access, web: false, collection: "research" });
+			guarded.start();
+			assert.deepEqual(guarded.state.activeTools, ["read", "ask"]);
+			assert.equal((await guarded.call("search", { query: "example" })).block, true);
+
+			setAccess({ ...access, collection: "files" });
+			guarded.start();
+			assert.deepEqual(guarded.state.activeTools, ALL_TOOLS.filter((name) => name !== "search"));
+			assert.match((await guarded.call("delete", { path: "notes.txt" })).reason, /chose not to delete/);
+
+			setAccess(access);
+			guarded.start();
+			assert.deepEqual(guarded.state.activeTools, ALL_TOOLS);
+		} finally {
+			setAccess(access);
+		}
 	},
 	async "replacing a file needs the user's yes"() {
 		const guarded = createHarness();

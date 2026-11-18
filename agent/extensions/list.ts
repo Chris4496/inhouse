@@ -12,10 +12,7 @@ import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { resolveToolPath } from "./paths.ts";
-
-/** Used when no limit is given. The guard caps every listing at the same number. */
-const DEFAULT_LIMIT = 100;
+import { MAX_LIST_ENTRIES, resolveToolPath } from "./paths.ts";
 
 const ListParameters = Type.Object({
 	path: Type.Optional(Type.String({ description: "Folder to list (default: the shared folder)" })),
@@ -24,7 +21,7 @@ const ListParameters = Type.Object({
 			description: 'Order of the list: "name" (default), "newest" or "oldest" by the date each item was last changed',
 		}),
 	),
-	limit: Type.Optional(Type.Number({ description: `Maximum number of items to return (default and most: ${DEFAULT_LIMIT})` })),
+	limit: Type.Optional(Type.Number({ description: `Maximum number of items to return (default and most: ${MAX_LIST_ENTRIES})` })),
 });
 
 interface Entry {
@@ -41,7 +38,7 @@ function stamp(date: Date): string {
 const listTool = defineTool({
 	name: "ls",
 	label: "ls",
-	description: `List what is in a folder, with '/' after folders. Sorted by name unless sort is "newest" or "oldest", which also show each item's date. At most ${DEFAULT_LIMIT} items are returned; the result says when there are more. To find the most recent or the oldest files, always use sort.`,
+	description: `List what is in a folder, with '/' after folders. Sorted by name unless sort is "newest" or "oldest", which also show each item's date. At most ${MAX_LIST_ENTRIES} items are returned; the result says when there are more. To find the most recent or the oldest files, always use sort.`,
 	promptSnippet: "List what is in a folder",
 	parameters: ListParameters,
 
@@ -74,7 +71,7 @@ const listTool = defineTool({
 		if (sort === "name") entries.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
 		else entries.sort((a, b) => (sort === "newest" ? b.modified.getTime() - a.modified.getTime() : a.modified.getTime() - b.modified.getTime()));
 
-		const limit = Math.max(1, Math.floor(params.limit && params.limit > 0 ? params.limit : DEFAULT_LIMIT));
+		const limit = Math.max(1, Math.min(MAX_LIST_ENTRIES, Math.floor(params.limit && params.limit > 0 ? params.limit : MAX_LIST_ENTRIES)));
 		const shown = entries.slice(0, limit);
 		const lines = shown.map((entry) => `${sort === "name" ? "" : `${stamp(entry.modified)}  `}${entry.name}${entry.folder ? "/" : ""}`);
 

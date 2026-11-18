@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { createReadStream, createWriteStream, lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { mkdir, rename, rm, statfs } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import catalog from "../../models.catalog.json";
+import catalog from "../../models.catalog.json" with { type: "json" };
 import type { CatalogModel, ModelSummary, WeightFile } from "../shared/types.ts";
 
 const MODELS = catalog.models as CatalogModel[];
@@ -49,25 +49,48 @@ export function weightFiles(model: CatalogModel): WeightFile[] {
 
 export function summarize(model: CatalogModel): ModelSummary {
 	const downloadBytes = weightFiles(model).reduce((sum, file) => sum + file.size, 0);
-	return { id: model.id, name: model.name, trait: model.trait, downloadBytes };
+	return { id: model.id, name: model.name, trait: model.trait, description: model.description, downloadBytes, contextWindow: model.contextWindow };
 }
 
 /**
- * A copy already in the Hugging Face cache. Its blobs are stored under their
- * SHA-256, so the link target proves the content without re-hashing gigabytes.
+ * A copy already in the Hugging Face cache. Its blobs are named by their
+ * SHA-256, so the link proves the content without re-hashing gigabytes.
+ * Newer clients add a hop: the repo's blob link, still named by the SHA-256,
+ * points into a shared store under another name. So any link on the way
+ * from the snapshot may carry the hash.
  */
 function findInHuggingFaceCache(file: WeightFile): string | undefined {
 	const cacheRoot = process.env.HF_HUB_CACHE ?? join(process.env.HF_HOME ?? join(homedir(), ".cache", "huggingface"), "hub");
 	const snapshots = join(cacheRoot, `models--${file.repo.replace("/", "--")}`, "snapshots");
-	if (!existsSync(snapshots)) return undefined;
-	for (const snapshot of readdirSync(snapshots)) {
-		const candidate = join(snapshots, snapshot, file.file);
+	let entries: string[];
+	try {
+		entries = readdirSync(snapshots);
+	} catch {
+		return undefined;
+	}
+	for (const snapshot of entries) {
+		let path = join(snapshots, snapshot, file.file);
+		let named = false;
 		try {
-			const target = realpathSync(candidate);
-			if (basename(target) === file.sha256 && statSync(target).size === file.size) return target;
+			for (let hop = 0; hop < 8 && lstatSync(path).isSymbolicLink(); hop++) {
+				path = resolve(dirname(path), readlinkSync(path));
+				if (basename(path) === file.sha256) named = true;
+			}
+			const target = realpathSync(path);
+			if (named && regularFileSize(target) === file.size) return target;
 		} catch {
 			// Missing or dangling link.
 		}
+	}
+	return undefined;
+}
+
+function regularFileSize(path: string): number | undefined {
+	try {
+		const info = statSync(path);
+		if (info.isFile()) return info.size;
+	} catch {
+		// Missing or unreadable.
 	}
 	return undefined;
 }
@@ -76,8 +99,13 @@ function findInHuggingFaceCache(file: WeightFile): string | undefined {
 export function findWeightFile(file: WeightFile, modelsDir: string): string | undefined {
 	const local = join(modelsDir, file.file);
 	// Files only reach their final name after passing verification (see downloadWeightFile).
-	if (existsSync(local) && statSync(local).size === file.size) return local;
+	if (regularFileSize(local) === file.size) return local;
 	return findInHuggingFaceCache(file);
+}
+
+export function partialWeightBytes(file: WeightFile, modelsDir: string): number {
+	const size = regularFileSize(join(modelsDir, `${file.file}.part`)) ?? 0;
+	return size <= file.size ? size : 0;
 }
 
 export async function freeDiskBytes(directory: string): Promise<number | null> {
@@ -109,7 +137,7 @@ export async function downloadWeightFile(
 	await mkdir(modelsDir, { recursive: true });
 	const destination = join(modelsDir, file.file);
 	const partial = `${destination}.part`;
-	let offset = existsSync(partial) ? statSync(partial).size : 0;
+	let offset = regularFileSize(partial) ?? 0;
 	if (offset > file.size) {
 		await rm(partial);
 		offset = 0;
@@ -122,12 +150,18 @@ export async function downloadWeightFile(
 			redirect: "follow",
 			signal,
 		});
-		if (offset > 0 && response.status === 200) {
-			// Server ignored the range; start over.
-			await rm(partial);
-			offset = 0;
-		} else if (!response.ok) {
+		if (response.status === 206) {
+			const expected = `bytes ${offset}-${file.size - 1}/${file.size}`;
+			if (response.headers.get("Content-Range") !== expected) {
+				await response.body?.cancel();
+				throw new Error("The download server sent an unexpected byte range. Try again to resume.");
+			}
+		} else if (response.status !== 200) {
+			await response.body?.cancel();
 			throw new Error(`The download server responded with ${response.status}.`);
+		} else if (offset > 0) {
+			// Server ignored the range; start over.
+			offset = 0;
 		}
 		if (!response.body) throw new Error("The download server sent no data.");
 
@@ -141,12 +175,14 @@ export async function downloadWeightFile(
 		await pipeline(body, createWriteStream(partial, { flags: offset > 0 ? "a" : "w" }), { signal });
 	}
 
+	const size = regularFileSize(partial);
+	if (size === undefined || size < file.size) throw new Error("The download ended before the model was complete.");
 	onVerifying();
-	const actual = await sha256File(partial, signal);
-	if (actual !== file.sha256) {
+	if (size !== file.size || (await sha256File(partial, signal)) !== file.sha256) {
 		await rm(partial);
 		throw new Error("The downloaded file was damaged in transit. Please try again.");
 	}
+	signal.throwIfAborted();
 	await rename(partial, destination);
 	return destination;
 }

@@ -1,0 +1,58 @@
+# Type-check, lint and the tests that need no model, on every push and pull request.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # The runtime is built for Apple Silicon only.
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      # The tests run no window, so Electron's own download is not needed.
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: astral-sh/setup-uv@v6
+
+      - run: npm ci
+
+      - name: Type-check
+        run: npm run check
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Core tests
+        run: npm run test:core
+
+      # Pinned downloads and the compiled pi, so later runs skip most of the bundle.
+      - uses: actions/cache@v4
+        with:
+          # pi itself is built in vendor/pi, which is not cached, so its marker must not be either.
+          path: |
+            .cache
+            !.cache/pi-built
+          key: runtime-${{ hashFiles('scripts/bundle-runtime.mjs', 'requirements.lock', 'vendor/pi/package-lock.json') }}
+
+      # The guard and tool tests need pi, Python and the helpers, but not llama.cpp or a model.
+      - name: Build the runtime
+        run: npm run bundle -- --only agent,python,bin
+
+      - name: Guard tests
+        run: npm run test:guard
+
+      - name: Tool tests
+        run: npm run test:tools

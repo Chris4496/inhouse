@@ -6,7 +6,7 @@
  *     agent/    pi (built from vendor/pi) + extensions
  *     llama/    llama-server and its dylibs (pinned llama.cpp release)
  *     python/   standalone CPython with markitdown and ddgs installed
- *     bin/      fd and rg for pi's find/grep tools, and the OCR helper
+ *     bin/      fd and rg for pi's find/grep tools, and the OCR and Trash helpers
  *
  * Usage: node scripts/bundle-runtime.mjs [--only agent,llama,python,bin,extensions] [--force]
  */
@@ -40,9 +40,9 @@ if (PLATFORM !== "darwin-arm64") {
 }
 
 const LLAMA = {
-	tag: "b11552",
-	asset: "llama-b11552-bin-macos-arm64.tar.gz",
-	sha256: "f4b33fe40d098033fb1a19a8a4a84383c4ca84c37b6a60d9f9a253f349b48c07",
+	tag: "b12110",
+	asset: "llama-b12110-bin-macos-arm64.tar.gz",
+	sha256: "4f5b8de12e0b9516658ca6a5764c6ffb3d7c659c3dd538556b1413c7b4050662",
 };
 const PYTHON_VERSION = "3.12";
 const TOOLS = [
@@ -201,7 +201,7 @@ function bundleAgent() {
 				private: true,
 				type: "module",
 				dependencies: { ...dependencies, ...extensionsPackage.dependencies },
-				overrides: dependencies,
+				overrides: { ...dependencies, undici: "$undici", "minimatch@>=7 <11.0.1": "11.0.1" },
 			},
 			undefined,
 			"\t",
@@ -252,8 +252,10 @@ function bundlePython() {
 	cpSync(realpathSync(join(installDir, distribution)), target, { recursive: true, verbatimSymlinks: true });
 	const python = join(target, "bin", "python3");
 
-	const requirementsFile = join(ROOT, "requirements.txt");
-	run("uv", ["pip", "install", "--python", python, "--break-system-packages", "--link-mode", "copy", "-r", requirementsFile]);
+	// Every package is pinned with its hash (requirements.lock, made from
+	// requirements.txt), so nothing but the reviewed files ends up in the app.
+	const lockFile = join(ROOT, "requirements.lock");
+	run("uv", ["pip", "install", "--python", python, "--break-system-packages", "--link-mode", "copy", "--require-hashes", "--no-deps", "-r", lockFile]);
 
 	// Console scripts carry an absolute shebang, so they break once the app is
 	// installed elsewhere. Drop them and add a markitdown launcher that survives the move.
@@ -289,9 +291,17 @@ function bundleOcr(target) {
 	run(output, ["--version"]);
 }
 
+/** Builds the helper the delete tool uses to move items to the Trash. */
+function bundleTrash(target) {
+	const output = join(target, "trash");
+	run("swiftc", ["-O", "-target", "arm64-apple-macos13.0", join(ROOT, "native", "trash.swift"), "-o", output]);
+	run(output, ["--version"]);
+}
+
 async function bundleTools() {
 	const target = freshDir(join(RUNTIME, "bin"));
 	bundleOcr(target);
+	bundleTrash(target);
 	for (const tool of TOOLS) {
 		const archive = await fetchPinned(tool.url, tool.sha256);
 		const extracted = freshDir(join(CACHE, `${tool.name}-extract`));

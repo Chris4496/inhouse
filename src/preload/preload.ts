@@ -24,11 +24,16 @@ const api: DeskApi = {
 	openChat: (key) => ipcRenderer.invoke("desk:open-chat", key),
 	previewChat: (key) => ipcRenderer.invoke("desk:preview-chat", key),
 	deleteChat: (key) => ipcRenderer.invoke("desk:delete-chat", key),
-	prompt: (chatId, text, files) => ipcRenderer.invoke("desk:prompt", chatId, text, files),
+	prompt: (chatId, text, files, collection) => ipcRenderer.invoke("desk:prompt", chatId, text, files, collection),
 	stop: (chatId) => ipcRenderer.invoke("desk:stop", chatId),
 	answerDialog: (chatId, id, response) => ipcRenderer.invoke("desk:answer-dialog", chatId, id, response),
 	pickFiles: () => ipcRenderer.invoke("desk:pick-files"),
-	pathForFile: (file) => webUtils.getPathForFile(file),
+	pathForFile: (file) => {
+		const path = webUtils.getPathForFile(file);
+		// Tells the main process this file came from the user, so a message may attach it.
+		if (path) ipcRenderer.send("desk:dropped-file", path);
+		return path;
+	},
 	chooseWorkspace: () => ipcRenderer.invoke("desk:choose-workspace"),
 	setWorkspace: (path) => ipcRenderer.invoke("desk:set-workspace", path),
 	setWeb: (enabled) => ipcRenderer.invoke("desk:set-web", enabled),
