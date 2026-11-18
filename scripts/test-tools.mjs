@@ -33,6 +33,7 @@ const update = process.argv.includes("--update");
 const temp = realpathSync(mkdtempSync(join(tmpdir(), "inhouse-tools-")));
 const workspace = join(temp, "workspace");
 mkdirSync(join(workspace, "folder", "inner"), { recursive: true });
+mkdirSync(join(workspace, "large-folder"));
 
 // The same surroundings the app gives pi: its own rg and markitdown, no downloads.
 process.env.PATH = [join(RUNTIME, "bin"), "/usr/bin", "/bin"].join(":");
@@ -49,6 +50,7 @@ write("heavy.txt", Array.from({ length: 150 }, (_, index) => `${String(index + 1
 write("needles.txt", Array.from({ length: 40 }, (_, index) => `needle ${index + 1} ${"hay ".repeat(150)}`).join("\n"));
 write("folder/a.txt", "a\n");
 write("folder/inner/b.txt", "b\n");
+for (let index = 1; index <= 120; index++) write(`large-folder/entry-${String(index).padStart(3, "0")}.txt`, "");
 // A 1x1 PNG.
 writeFileSync(
 	join(workspace, "pixel.png"),
@@ -95,10 +97,9 @@ const visionModel = { id: "vision", input: ["text", "image"] };
 
 const clean = (value) => JSON.parse(JSON.stringify(value ?? null).replaceAll(temp, "<tmp>"));
 
-async function call(name, args, model = textModel) {
+async function call(name, args, model = textModel, tool = tools[name]) {
 	const ctx = { cwd: workspace, model };
 	try {
-		const tool = tools[name];
 		const prepared = tool.prepareArguments ? tool.prepareArguments(args) : args;
 		const result = await tool.execute("call", prepared, undefined, undefined, ctx);
 		return clean({
@@ -154,6 +155,54 @@ const prompt = endPrompt(
 
 const actual = { prompt: clean(prompt), tools: { read: describe(tools.read), grep: describe(tools.grep) }, results: {} };
 for (const [name, run] of Object.entries(cases)) actual.results[name] = await run();
+if (!update) {
+	const listing = await call("read", { path: "large-folder", limit: 200 });
+	assert.equal(listing.content?.[0]?.text.match(/^entry-/gm)?.length, 100, "read caps directory listings at 100 entries");
+
+	const { createEnhancedReadExtension } = await jiti.import(join(RUNTIME, "agent", "extensions", "enhanced-read.ts"));
+	const converter = join(temp, "fake-markitdown");
+	writeFileSync(converter, '#!/bin/sh\nprintf "converted\\n" >> "$1.calls"\n/bin/cp "$1" "$3"\n', { mode: 0o700 });
+	write("policy.docx", "# Costs\nNightly limit is 40.\n# Travel\nDaytime limit is 60.\n");
+	let fetches = 0;
+	createEnhancedReadExtension({
+		markitdownBin: converter,
+		fetch: async () => {
+			fetches++;
+			return new Response("# Remote policy\nThe remote limit is 80.\n", { headers: { "content-type": "text/plain" } });
+		},
+	})(fakePi);
+	const read = async (args) => (await call("read", args, textModel, registered.get("read"))).content?.[0]?.text ?? "";
+	assert.match(await read({ path: "policy.docx", query: "LIMIT", limit: 1 }), /Source: policy\.docx\nHeading \(line 1\): Costs\n\n2│Nightly limit is 40\./);
+	assert.match(await read({ path: "policy.docx", query: "limit", offset: 3 }), /Heading \(line 3\): Travel\n\n4│Daytime limit is 60\./);
+	assert.match(await read({ path: "policy.docx", query: "allowance" }), /No matching line/);
+	const conversions = () => readFileSync(join(workspace, "policy.docx.calls"), "utf8");
+	assert.equal(conversions(), "converted\n");
+	write("policy.docx", "# Costs\nNightly limit is 50.\n# Travel\nDaytime limit is 60.\n");
+	assert.match(await read({ path: "policy.docx", query: "Costs" }), /Nightly limit is 50/);
+	assert.equal(conversions(), "converted\nconverted\n");
+	console.log("PASS document passages reuse the conversion until the source changes");
+
+	const url = "https://example.com/policy";
+	assert.match(await read({ path: url, query: "limit" }), /Source: https:\/\/example\.com\/policy\nHeading \(line 1\): Remote policy\n\n2│The remote limit is 80\./);
+	assert.match(await read({ path: url, offset: 2 }), /2│The remote limit is 80/);
+	assert.equal(fetches, 1);
+	console.log("PASS web passages reuse the fetched source");
+
+	const searchAccess = join(temp, "search-access.json");
+	writeFileSync(searchAccess, JSON.stringify({ collection: "research", web: true }));
+	process.env.INHOUSE_ACCESS_FILE = searchAccess;
+	const search = await jiti.import(join(RUNTIME, "agent", "extensions", "web-search", "index.ts"), { default: true });
+	search({
+		...fakePi,
+		exec: async () => ({ code: 0, stdout: JSON.stringify([{ title: "Guide", url, description: "Policy summary" }]), stderr: "" }),
+	});
+	const searchUpdates = [];
+	const result = await registered.get("search").execute("search", { query: "policy" }, undefined, (update) => searchUpdates.push(update.content[0].text));
+	assert.match(result.content[0].text, /Guide\nURL: https:\/\/example\.com\/policy\nDescription: Policy summary/);
+	assert.match(result.content[0].text, /Use read with a result URL/);
+	assert.ok(!searchUpdates.includes("Fetching pages..."));
+	console.log("PASS Research search discovers sources without fetching them");
+}
 rmSync(temp, { recursive: true, force: true });
 
 if (update || !existsSync(SNAPSHOT)) {

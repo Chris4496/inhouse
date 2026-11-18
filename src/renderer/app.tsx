@@ -1,5 +1,6 @@
 import { type DragEvent, Fragment, type KeyboardEvent, useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import type { ToolCollection } from "../../agent/extensions/tool-catalog.ts";
 import type { ChatList, ChatSummary, DeskApi, DialogResponse, Settings, Status } from "../shared/types.ts";
 import { ArrowUpIcon, ComposeIcon, FolderIcon, GlobeIcon, ModelPicker, PlusIcon, ProjectPicker, Sidebar, SidebarIcon, StopIcon } from "./chrome.tsx";
 import { DialogSheet, fileName, Logo, Markdown, MessageMeta, readableText, Setup, Spinner, Steps, Thought, ToolRow, useSlidingText } from "./components.tsx";
@@ -78,6 +79,7 @@ function stepsLabel(steps: Piece[]): string {
 
 interface Starter {
 	title: string;
+	collection: ToolCollection;
 	/** Number of files to ask for before sending. */
 	files?: number;
 	prompt: string;
@@ -86,16 +88,19 @@ interface Starter {
 const STARTERS: Starter[] = [
 	{
 		title: "Summarise a document",
+		collection: "documents",
 		files: 1,
 		prompt: "Summarise the attached document. Give the main points, any decisions, and any actions with owners and dates.",
 	},
 	{
 		title: "Compare two documents",
+		collection: "documents",
 		files: 2,
-		prompt: "Compare the attached documents. Show what is the same, what differs and anything that conflicts, in a table.",
+		prompt: "Read both attached files, one at a time. Compare what stayed the same and what changed or conflicts in a table. Name both files in the column headers. Cite the line numbers before │ for the changed items.",
 	},
-	{ title: "Research a topic", prompt: "Research this and give me a short briefing with sources: " },
-	{ title: "Draft an email", prompt: "Draft a short, polite email to [who] about [what]. " },
+	{ title: "Research a topic", collection: "research", prompt: "Research this and give me a short briefing with sources: " },
+	{ title: "Find a file", collection: "files", prompt: "Find a file in the shared folder: " },
+	{ title: "Draft an email", collection: "general", prompt: "Draft a short, polite email to [who] about [what]. " },
 ];
 
 function greeting(): string {
@@ -125,6 +130,7 @@ function App() {
 	const [chats, setChats] = useState<ChatList>({ chats: [], foregroundCwd: "" });
 	const [conversations, dispatchChats] = useReducer(chatsReducer, {});
 	const [draft, setDraft] = useState("");
+	const [draftCollection, setDraftCollection] = useState<ToolCollection>("general");
 	const [files, setFiles] = useState<string[]>([]);
 	const [dragging, setDragging] = useState(false);
 	const [collapsed, setCollapsed] = useState(readCollapsed);
@@ -251,15 +257,16 @@ function App() {
 	};
 
 	const send = useCallback(
-		async (text: string, attached: string[]) => {
+		async (text: string, attached: string[], collection: ToolCollection) => {
 			const message = text.trim();
 			if (!message || chat.busy || busyElsewhere || !ready || !chatId || preview) return;
 			pinned.current = true;
 			dispatch({ type: "user", text: message, files: attached, at: Date.now() });
 			setDraft("");
+			setDraftCollection("general");
 			setFiles([]);
 			try {
-				await window.desk.prompt(chatId, message, attached);
+				await window.desk.prompt(chatId, message, attached, collection);
 			} catch (error) {
 				dispatch({ type: "failed", text: error instanceof Error ? error.message : "The message could not be sent." });
 			}
@@ -272,25 +279,28 @@ function App() {
 	const runStarter = async (starter: Starter) => {
 		if (!starter.files) {
 			setDraft(starter.prompt);
+			setDraftCollection(starter.collection);
 			input.current?.focus();
 			return;
 		}
-		const picked = await window.desk.pickFiles();
-		if (picked.length === 0) return;
-		if (picked.length < starter.files) {
+		const picked = files.length < starter.files ? await window.desk.pickFiles() : [];
+		const attached = [...new Set([...files, ...picked])];
+		if (attached.length === 0) return;
+		if (attached.length < starter.files) {
 			// Not enough files yet: keep them and let the user add the rest.
 			addFiles(picked);
 			setDraft(starter.prompt);
+			setDraftCollection(starter.collection);
 			input.current?.focus();
 			return;
 		}
-		await send(starter.prompt, picked);
+		await send(starter.prompt, attached, starter.collection);
 	};
 
 	const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
 		if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
 			event.preventDefault();
-			void send(draft, files);
+			void send(draft, files, draftCollection);
 		}
 	};
 
@@ -386,7 +396,7 @@ function App() {
 	const last = visible.at(-1);
 	const waiting = chat.busy && !chat.dialog && (!last || last.kind === "user" || (last.kind === "tool" && last.status !== "running"));
 	const recentFolders = [...new Set([settings.workspace, ...chats.chats.map((saved) => saved.cwd)])];
-	const modelName = "model" in status ? status.model.name : "";
+	const model = "model" in status ? status.model : undefined;
 
 	const slidingTitle = useSlidingText<HTMLHeadingElement>();
 	/** Shown above the conversation once the chat has something in it. */
@@ -430,7 +440,10 @@ function App() {
 					value={draft}
 					disabled={!ready}
 					placeholder={busyElsewhere ? "Another chat is still working…" : empty ? "Ask anything, or drop a file here" : "Reply…"}
-					onChange={(event) => setDraft(event.target.value)}
+					onChange={(event) => {
+						setDraft(event.target.value);
+						if (!event.target.value) setDraftCollection("general");
+					}}
 					onKeyDown={onKeyDown}
 				/>
 				<div className="mt-2 flex items-center justify-between">
@@ -480,7 +493,7 @@ function App() {
 								aria-label="Send"
 								title={busyElsewhere ? "Another chat is still working" : "Send"}
 								disabled={!draft.trim() || !ready || busyElsewhere || preview !== undefined}
-								onClick={() => void send(draft, files)}
+								onClick={() => void send(draft, files, draftCollection)}
 							>
 								<ArrowUpIcon />
 							</button>
@@ -513,7 +526,7 @@ function App() {
 					</span>
 				)}
 				</div>
-				<ModelPicker name={modelName} current={settings.model} disabled={!ready || chat.busy || busyElsewhere} onChoose={(id) => void switchModel(id)} />
+				<ModelPicker label={model?.trait ?? ""} description={model?.description ?? ""} current={settings.model} disabled={!ready || chat.busy || busyElsewhere} onChoose={(id) => void switchModel(id)} />
 			</div>
 		</div>
 	);
@@ -599,6 +612,11 @@ function App() {
 				</div>
 				{!ready ? (
 					<Setup status={status as Exclude<Status, { phase: "ready" }>} />
+				) : !chatId && !preview ? (
+					<div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
+						<p role="status" className="text-muted">The assistant for this chat stopped. Reopen the chat from the sidebar or start a new one.</p>
+						<button type="button" className={primaryButton} onClick={() => void newChat()}>Start a new chat</button>
+					</div>
 				) : empty ? (
 					// Auto margins above the greeting and the footnote centre the group between them.
 					<div className="flex flex-1 flex-col items-center overflow-y-auto px-6 py-4">

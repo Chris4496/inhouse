@@ -84,6 +84,7 @@ function contextOf(messages: unknown[]): number | undefined {
 	}
 	for (let index = messages.length - 1; index >= 0; index--) {
 		const message = messages[index] as AssistantMessage;
+		if (message.role === "deskCompaction") break;
 		const tokens = usedTokens(message);
 		if (tokens !== undefined) return (message.timestamp ?? 0) > compactedAt ? tokens : undefined;
 	}
@@ -116,6 +117,8 @@ function reduceAgentEvent(state: ChatState, event: AgentEvent, at: number): Chat
 			return { ...state, busy: true };
 		case "agent_settled":
 			return { ...state, busy: false, activity: undefined, dialog: undefined };
+		case "desk_cancelled":
+			return { ...state, items: [...state.items, { kind: "notice", id: nextId(), tone: "info", text: "Stopped." }] };
 
 		case "message_start": {
 			if ((event.message as AssistantMessage).role !== "assistant") return state;

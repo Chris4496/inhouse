@@ -1,7 +1,8 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join } from "node:path";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, powerSaveBlocker, shell } from "electron";
+import { isToolCollection } from "../../agent/extensions/tool-catalog.ts";
 import { Supervisor } from "../core/supervisor.ts";
 import type { DialogResponse, Theme } from "../shared/types.ts";
 
@@ -127,13 +128,13 @@ function registerIpc(desk: Supervisor): void {
 	ipcMain.handle("desk:open-chat", (_event, key: unknown) => desk.openChat(String(key)));
 	ipcMain.handle("desk:preview-chat", (_event, key: unknown) => desk.previewChat(String(key)));
 	ipcMain.handle("desk:delete-chat", (_event, key: unknown) => desk.deleteChat(String(key)));
-	ipcMain.handle("desk:prompt", (_event, chatId: unknown, text: unknown, files: unknown) => {
+	ipcMain.handle("desk:prompt", (_event, chatId: unknown, text: unknown, files: unknown, collection: unknown) => {
 		if (typeof chatId !== "string" || typeof text !== "string" || !Array.isArray(files)) throw new Error("Invalid message.");
 		// Only files the user picked or dropped become readable, whatever the page sends.
 		const paths = files.filter(
 			(file): file is string => typeof file === "string" && offeredFiles.has(file) && existsSync(file) && statSync(file).isFile(),
 		);
-		return desk.prompt(chatId, text, paths);
+		return desk.prompt(chatId, text, paths, isToolCollection(collection) ? collection : "general");
 	});
 	ipcMain.handle("desk:stop", (_event, chatId: unknown) => desk.stopReply(String(chatId)));
 	ipcMain.handle("desk:answer-dialog", (_event, chatId: unknown, id: string, response: DialogResponse) =>
@@ -167,10 +168,19 @@ function registerIpc(desk: Supervisor): void {
 	});
 	ipcMain.handle("desk:open-file", async (_event, raw: unknown) => {
 		if (typeof raw !== "string") return;
-		const path = expandHome(raw);
-		if (!desk.canOpen(path) || !existsSync(path)) return;
-		// A folder opens in Finder, unless it is a package such as an app.
-		const opens = statSync(path).isDirectory() ? extname(path) === "" : OPENABLE.has(extname(path).toLowerCase());
+		const requested = expandHome(raw);
+		let path: string;
+		let opens: boolean;
+		try {
+			path = realpathSync(requested);
+			if (!desk.canOpen(path)) return;
+			const info = statSync(path);
+			const extension = extname(path).toLowerCase();
+			// Classify the item being opened, including when the link has a different extension.
+			opens = info.isDirectory() ? extension === "" : info.isFile() && OPENABLE.has(extension);
+		} catch {
+			return;
+		}
 		if (opens) await shell.openPath(path);
 		else shell.showItemInFolder(path);
 	});

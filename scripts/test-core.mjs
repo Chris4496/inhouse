@@ -9,11 +9,13 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isPrivateAddress, isPrivateHost } from "../agent/extensions/net-address.ts";
-import { readMessages } from "../src/core/sessions.ts";
+import { downloadWeightFile, partialWeightBytes } from "../src/core/models.ts";
+import { readAttachmentGrants, readMessages, removeAttachmentGrants, writeAttachmentGrants } from "../src/core/sessions.ts";
 import { chatReducer, chatsReducer, initialChat } from "../src/renderer/state.ts";
 
 const temp = mkdtempSync(join(tmpdir(), "inhouse-core-"));
@@ -89,17 +91,53 @@ const tests = {
 		const entries = [
 			{ type: "session", cwd: temp },
 			{ type: "message", id: "1", parentId: null, message: { role: "user", content: "first question" } },
-			{ type: "message", id: "2", parentId: "1", message: { role: "assistant", content: [{ type: "text", text: "first answer" }] } },
+			{ type: "message", id: "2", parentId: "1", message: { role: "assistant", content: [{ type: "text", text: "first answer" }], usage: { totalTokens: 9000 } } },
 			{ type: "message", id: "3", parentId: "2", message: { role: "user", content: "second question" } },
 			{ type: "compaction", id: "4", parentId: "3", firstKeptEntryId: "3", summary: "Asked twice." },
-			{ type: "message", id: "5", parentId: "4", message: { role: "assistant", content: [{ type: "text", text: "second answer" }] } },
+			{ type: "message", id: "5", parentId: "4", message: { role: "assistant", content: [{ type: "text", text: "second answer" }], usage: { totalTokens: 3000 } } },
 		];
-		writeFileSync(file, `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
-		const messages = readMessages(file);
-		assert.equal(messages.length, 4);
-		assert.equal(messages[0].content, "first question");
-		const items = chatReducer(initialChat, { type: "load", messages }).items;
-		assert.deepEqual(items.map((item) => item.kind), ["user", "assistant", "user", "assistant"]);
+		const load = (entries) => {
+			writeFileSync(file, `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
+			return run([{ type: "load", messages: readMessages(file) }]);
+		};
+		const compacted = load(entries.slice(0, -1));
+		assert.equal(compacted.context, undefined);
+		assert.equal(compacted.items[0].text, "first question");
+		const later = load(entries);
+		assert.equal(later.context, 3000);
+		assert.deepEqual(later.items.map((item) => item.kind), ["user", "assistant", "user", "assistant"]);
+	},
+	"attachment grants are stored separately for each chat"() {
+		const file = join(temp, "chat.jsonl");
+		const attached = new Set([join(temp, "document.txt")]);
+		assert.deepEqual(readAttachmentGrants(file), new Set());
+		writeAttachmentGrants(file, attached);
+		assert.deepEqual(readAttachmentGrants(file), attached);
+		assert.deepEqual(readAttachmentGrants(join(temp, "other-chat.jsonl")), new Set());
+		removeAttachmentGrants(file);
+		assert.deepEqual(readAttachmentGrants(file), new Set());
+	},
+	async "model downloads resume after a short response and validate the range"() {
+		const file = { file: "model.gguf", size: 6, sha256: createHash("sha256").update("abcdef").digest("hex") };
+		const partial = join(temp, `${file.file}.part`);
+		const originalFetch = globalThis.fetch;
+		const download = () => downloadWeightFile(file, temp, new AbortController().signal, () => {}, () => {});
+		try {
+			globalThis.fetch = async () => new Response("abc");
+			await assert.rejects(download(), /ended before the model was complete/);
+			assert.equal(readFileSync(partial, "utf8"), "abc");
+			assert.equal(partialWeightBytes(file, temp), 3);
+			globalThis.fetch = async () => new Response("abcdef", { status: 206, headers: { "Content-Range": "bytes 0-5/6" } });
+			await assert.rejects(download(), /unexpected byte range/);
+			assert.equal(readFileSync(partial, "utf8"), "abc");
+			globalThis.fetch = async (_url, options) => {
+				assert.equal(options.headers.Range, "bytes=3-");
+				return new Response("def", { status: 206, headers: { "Content-Range": "bytes 3-5/6" } });
+			};
+			assert.equal(readFileSync(await download(), "utf8"), "abcdef");
+		} finally {
+			globalThis.fetch = originalFetch;
+		}
 	},
 	"local addresses and names"() {
 		for (const address of ["127.0.0.1", "10.1.2.3", "100.100.100.100", "172.20.0.1", "192.168.0.10", "169.254.1.1", "::1", "fd12::1", "fe80::1", "::ffff:7f00:1"]) {

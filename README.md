@@ -39,17 +39,21 @@ Only the 16 GB tier has been run so far.
 
 ## Chats and folders
 
+The document, research and file starters offer a smaller set of tools for the message they prepare. Research search returns titles, addresses and snippets, then opens selected pages with `read`. Messages typed from scratch get the general tool set. The same folder, attachment and Search permissions apply to every collection.
+
 Every conversation is a pi session file in the app's data directory. The sidebar lists them by day. A chat is first titled with the opening line of its first message; once the first reply is in, the model is asked for a short title (`src/core/titles.ts`), which replaces it and is kept in `titles.json`. That request goes straight to the model server, outside the chat, and is dropped if the user sends another message meanwhile. In the list, hovering a chat shows a button that moves it to the Trash. The sidebar can be hidden with the button at its top.
 
 Each chat on screen has its own pi process. Leaving a chat while it is still replying keeps that process running in the background: the sidebar shows a spinner next to it, then a dot once the reply is in. Only one chat may be replying at a time, because they share one model server; other chats can be read meanwhile, and sending is blocked until the reply finishes or is stopped. Processes for chats that are neither on screen nor replying are stopped.
 
-The folder button under the message box picks the folder for new chats. A chat keeps the folder it was started in, and files attached in a chat become readable again when it is reopened. A reopened chat shows every message, also the ones pi has since summarised for the model (see below).
+The folder button under the message box picks the folder for new chats. A chat keeps the folder it was started in, and files attached in a chat become readable again when it is reopened. Older chats keep their attachment history in the transcript. To read an older attachment outside the shared folder again, reattach it once. A reopened chat shows every message, also the ones pi has since summarised for the model (see below).
 
 ## When a chat fills the model's memory
 
-pi compacts a conversation when it nears the context window, between replies and between the tool steps of one reply. A single step can still fill the window and stop the reply with "length". The app handles that itself: when a reply is cut for length, it waits for pi's compaction, then asks the model to continue and repeats the user's request, up to three times. `INHOUSE_CONTEXT=16384 INHOUSE_SMOKE_ONLY=context npm run smoke` runs a reply that outgrows a small window.
+pi compacts a conversation when it nears the context window, between replies and between the tool steps of one reply. A single step can still fill the window and stop the reply with "length". The app handles that itself: when a reply is cut for length, it waits for pi's compaction, then asks the model to continue and repeats the user's request, up to three times. `INHOUSE_CONTEXT=16384 INHOUSE_SMOKE_ONLY=context npm run smoke` runs a conversation that outgrows a small window.
 
-## Reading images
+## Reading documents and images
+
+The assistant can look up a heading or phrase in a document or web page and cite line numbers in the extracted text. While the chat's assistant is running, converted documents are reused until the source file changes. Retrieved web text is reused for up to 15 minutes.
 
 The catalog's smaller models cannot see images, so the read tool turns them into text first. pi's read tool runs a `tesseract` command for that; the app ships its own program under that name (`native/ocr.swift`), which uses the Vision framework built into macOS. It recognises text on the device, detects the language, and turns sideways photos upright before reading. Scanned PDFs without a text layer are not covered: only image files go through it.
 

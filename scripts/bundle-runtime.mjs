@@ -201,7 +201,7 @@ function bundleAgent() {
 				private: true,
 				type: "module",
 				dependencies: { ...dependencies, ...extensionsPackage.dependencies },
-				overrides: dependencies,
+				overrides: { ...dependencies, undici: "$undici", "minimatch@>=7 <11.0.1": "11.0.1" },
 			},
 			undefined,
 			"\t",

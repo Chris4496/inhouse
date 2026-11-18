@@ -7,6 +7,7 @@ npm run bench                                   # every model this Mac is offere
 npm run bench -- --runs 3                       # small models vary; three runs say more
 npm run bench -- --models ling-3.0-tiny-q4      # catalog ids, comma-separated
 npm run bench -- --tasks spreadsheet,compare    # only some tasks
+npm run bench -- --collection documents --tasks compare,compare-attached
 npm run bench -- --suite path/to/another-suite  # a folder with its own tasks.json and workspace/
 ```
 
@@ -20,6 +21,7 @@ The report is printed and saved to `bench/results/<time>.md`, with every reply i
 - **Time per task**: from sending the message to the end of the reply, tool calls included.
 - **Wait for the first word**: until the answer starts to appear. For a model that thinks first, the thinking is in here.
 - **Tokens written per second**: everything the model wrote, thinking included, over the whole time.
+- **Tool calls**: how many calls the model used per task and how many failed or were refused.
 
 ## The tasks
 
@@ -42,4 +44,4 @@ To add a task, add any files it needs to `workspace/` and an entry to `tasks.jso
 
 ## Limits
 
-The checks look for facts in the answer, not for how well it is written, so a clumsy but correct answer passes. Thirteen tasks are a small sample: differences of one or two tasks between models are within the noise, which is what `--runs` is for.
+The checks look for facts in the answer, so a clumsy but correct answer can pass. The attached comparison also checks for both source names and a line reference. Review the saved replies to check that individual citations support the claims. This is a small sample, and `--runs` helps account for variation between model replies.

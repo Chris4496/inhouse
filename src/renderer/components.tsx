@@ -268,7 +268,7 @@ export function Setup({ status }: { status: Exclude<Status, { phase: "ready" }> 
 			);
 			break;
 		case "needs-model": {
-			const short = status.freeDiskBytes !== null && status.freeDiskBytes < status.model.downloadBytes * 1.1;
+			const short = status.freeDiskBytes !== null && status.freeDiskBytes < status.remainingBytes * 1.1;
 			body = (
 				<>
 					<h1 className={setupTitle}>One download and you’re set</h1>

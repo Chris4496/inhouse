@@ -30,8 +30,8 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { access, constants, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
-import { extname, isAbsolute, join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { extname, join } from "node:path";
 import {
 	type AgentToolResult,
 	type AgentToolUpdateCallback,
@@ -48,6 +48,8 @@ import { isRefusedAddress, safeFetch } from "./safe-fetch.ts";
 import { Defuddle } from "defuddle/node";
 import { Type } from "typebox";
 import { detectImageType, detectImageTypeOfFile } from "./image-type.ts";
+import { MAX_LIST_ENTRIES, normalizeToolPath, resolveToolPath } from "./paths.ts";
+import { fileRevision, ReadCache, type SourceText } from "./read-cache.ts";
 
 const FETCH_TIMEOUT_MS = 30_000;
 const MARKITDOWN_TIMEOUT_MS = 120_000;
@@ -57,6 +59,8 @@ const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_DOCUMENT_BYTES = 20 * 1024 * 1024;
 const READ_MAX_LINES = 200;
 const READ_MAX_BYTES = 8 * 1024;
+const PASSAGE_LINES = 12;
+const WEB_CACHE_TTL_MS = 15 * 60_000;
 const MARKITDOWN_INSTALL = "pip install 'markitdown[pdf,docx,pptx,xlsx,xls,outlook]'";
 
 export interface EnhancedReadOptions {
@@ -66,9 +70,12 @@ export interface EnhancedReadOptions {
 	bundleDir?: string;
 	/** Create `.venv` and pip-install requirements.txt when the CLI is missing. */
 	ensureBundle?: boolean;
+	/** Override the transport when testing retrieval without a network. */
+	fetch?: typeof safeFetch;
 }
 
 type MarkitdownCommand = (signal?: AbortSignal, onInstall?: () => void) => Promise<string>;
+type ReadInput = ReadToolInput & { query?: string };
 
 const IMAGE_EXTENSIONS: Record<string, string> = {
 	"image/bmp": ".bmp",
@@ -123,11 +130,6 @@ const DOCUMENT_MIME_EXTENSIONS: Record<string, string> = {
 
 const DOCUMENT_TYPES_LABEL = "pdf, doc, docx, ppt, pptx, xls, xlsx, xlsm, odt, ods, odp, rtf, epub, msg, ipynb";
 
-function normalizeReadPath(path: string): string {
-	const trimmed = path.trim();
-	return trimmed.startsWith("@") ? trimmed.slice(1) : trimmed;
-}
-
 function isDirectoryReadError(error: unknown): boolean {
 	if (!error || typeof error !== "object") return false;
 	if ("code" in error && error.code === "EISDIR") return true;
@@ -143,43 +145,6 @@ function parseHttpUrl(path: string): URL | undefined {
 	} catch {
 		return undefined;
 	}
-}
-
-const NARROW_NO_BREAK_SPACE = "\u202F";
-
-function resolveLocalPath(filePath: string, cwd: string): string {
-	if (filePath === "~") return homedir();
-	if (filePath.startsWith("~/")) return resolve(homedir(), filePath.slice(2));
-	return isAbsolute(filePath) ? filePath : resolve(cwd, filePath);
-}
-
-async function localPathExists(filePath: string): Promise<boolean> {
-	try {
-		await stat(filePath);
-		return true;
-	} catch {
-		return false;
-	}
-}
-
-/** Match built-in read path fallbacks (macOS screenshot NNBSP, NFD, curly quotes). */
-async function resolveExistingLocalPath(filePath: string, cwd: string): Promise<string> {
-	const resolved = resolveLocalPath(filePath, cwd);
-	if (await localPathExists(resolved)) return resolved;
-
-	const amPmVariant = resolved.replace(/ (AM|PM)\./gi, `${NARROW_NO_BREAK_SPACE}$1.`);
-	if (amPmVariant !== resolved && (await localPathExists(amPmVariant))) return amPmVariant;
-
-	const nfdVariant = resolved.normalize("NFD");
-	if (nfdVariant !== resolved && (await localPathExists(nfdVariant))) return nfdVariant;
-
-	const curlyVariant = resolved.replace(/'/g, "\u2019");
-	if (curlyVariant !== resolved && (await localPathExists(curlyVariant))) return curlyVariant;
-
-	const nfdCurlyVariant = nfdVariant.replace(/'/g, "\u2019");
-	if (nfdCurlyVariant !== resolved && (await localPathExists(nfdCurlyVariant))) return nfdCurlyVariant;
-
-	return resolved;
 }
 
 function contentTypeMime(contentType: string | null): string {
@@ -244,20 +209,6 @@ function isDocumentRequest(url: URL, contentType: string | null): boolean {
 	const mime = contentTypeMime(contentType);
 	if (DOCUMENT_MIME_EXTENSIONS[mime]) return true;
 	return CONVERTIBLE_EXTENSIONS.has(extname(url.pathname).toLowerCase());
-}
-
-function extensionForUrl(url: URL, contentType: string | null): string {
-	const mime = contentTypeMime(contentType);
-	const imageExt = IMAGE_EXTENSIONS[mime];
-	if (imageExt) return imageExt;
-
-	const fromPath = extname(url.pathname);
-	if (fromPath && fromPath.length <= 8) return fromPath;
-	if (mime === "application/json" || mime.endsWith("+json")) return ".json";
-	if (mime === "text/css") return ".css";
-	if (mime === "text/javascript" || mime === "application/javascript") return ".js";
-	if (mime === "application/xml" || mime === "text/xml" || mime.endsWith("+xml")) return ".xml";
-	return ".txt";
 }
 
 function trimErrorOutput(text: string): string {
@@ -441,10 +392,6 @@ function modelSupportsImageInput(ctx: ExtensionContext): boolean {
 	return ctx.model?.input?.includes("image") === true;
 }
 
-function hasImageContent(result: AgentToolResult<ReadToolDetails | undefined>): boolean {
-	return result.content.some((block) => block.type === "image");
-}
-
 async function isLocalImageFile(absolutePath: string): Promise<boolean> {
 	if (!IMAGE_FILE_EXTENSIONS.has(extname(absolutePath).toLowerCase())) return false;
 	try {
@@ -472,12 +419,8 @@ function truncateStartToBytes(value: string, maxBytes: number): string {
  * each line prefixed with its number, and a closing note that says where the
  * window ends and how to continue.
  */
-async function readTextWindow(
-	filePath: string,
-	offset: number | undefined,
-	limit: number | undefined,
-): Promise<AgentToolResult<ReadToolDetails | undefined>> {
-	const allLines = (await readFile(filePath)).toString("utf-8").split("\n");
+function readTextWindow(text: string, { offset, limit, query: rawQuery }: ReadInput, source?: string): AgentToolResult<ReadToolDetails | undefined> {
+	const allLines = text.split("\n");
 	const totalFileLines = allLines.length;
 	if (offset !== undefined && (!Number.isInteger(offset) || offset < 1)) {
 		throw new Error("offset must be a positive integer");
@@ -486,17 +429,38 @@ async function readTextWindow(
 		throw new Error("limit must be a positive integer");
 	}
 
-	const startLine = offset !== undefined ? offset - 1 : 0;
-	const startLineDisplay = startLine + 1;
+	let startLine = (offset ?? 1) - 1;
 	if (startLine >= allLines.length) {
 		throw new Error(`Offset ${offset} is beyond end of file (${allLines.length} lines total)`);
 	}
+
+	const query = rawQuery?.trim();
+	if (rawQuery !== undefined && !query) throw new Error("query must contain a heading or keyword");
+	const origin = source ? `Source: ${truncateStartToBytes(source, 500)}\n` : "";
+	let heading = "";
+	if (query) {
+		const normalize = (value: string) => value.normalize("NFKC").toLowerCase();
+		const needle = normalize(query);
+		startLine = allLines.findIndex((line, index) => index >= startLine && normalize(line).includes(needle));
+		if (startLine === -1) {
+			return { content: [{ type: "text", text: `${origin}No matching line for ${JSON.stringify(query)}.` }], details: undefined };
+		}
+		for (let index = startLine; index >= 0; index--) {
+			const match = /^\s{0,3}#{1,6}\s+(.+)$/.exec(allLines[index] ?? "");
+			if (!match?.[1]) continue;
+			heading = `Heading (line ${index + 1}): ${truncateStartToBytes(match[1], 240)}\n`;
+			break;
+		}
+	}
+	const startLineDisplay = startLine + 1;
 
 	let selectedLines: string[];
 	let limitWasCapped = false;
 	if (limit !== undefined) {
 		limitWasCapped = limit > READ_MAX_LINES;
 		selectedLines = allLines.slice(startLine, startLine + Math.min(limit, READ_MAX_LINES));
+	} else if (query) {
+		selectedLines = allLines.slice(startLine, startLine + PASSAGE_LINES);
 	} else {
 		selectedLines = allLines.slice(startLine);
 	}
@@ -523,11 +487,12 @@ async function readTextWindow(
 	if (limitWasCapped) notices.push(`limit capped at ${READ_MAX_LINES} lines.`);
 	if (truncation.firstLineExceedsLimit) notices.push(`Line ${startLineDisplay} was truncated.`);
 	let rangeNotice = `Showing lines ${startLineDisplay}-${endLineDisplay} of ${totalFileLines}.`;
-	if (endLineDisplay < totalFileLines) rangeNotice += ` Use offset=${endLineDisplay + 1} to continue.`;
+	if (endLineDisplay < totalFileLines) rangeNotice += ` ${query ? "Omit query and use" : "Use"} offset=${endLineDisplay + 1} to continue.`;
+	if (query && startLineDisplay < totalFileLines) rangeNotice += ` To find the next match, keep query and use offset=${startLineDisplay + 1}.`;
 	notices.push(rangeNotice);
 
 	return {
-		content: [{ type: "text", text: `${displayedContent}\n\n[${notices.join(" ")}]` }],
+		content: [{ type: "text", text: `${origin}${heading}${origin || heading ? "\n" : ""}${displayedContent}\n\n[${notices.join(" ")}]` }],
 		details: truncation.truncated ? { truncation } : undefined,
 	};
 }
@@ -536,14 +501,21 @@ async function readTextWindow(
 async function readLocalFile(
 	toolCallId: string,
 	filePath: string,
-	params: ReadToolInput,
+	params: ReadInput,
 	signal: AbortSignal | undefined,
 	onUpdate: AgentToolUpdateCallback<ReadToolDetails | undefined> | undefined,
 	ctx: ExtensionToolContext,
+	getMarkitdownCommand: MarkitdownCommand,
 ): Promise<AgentToolResult<ReadToolDetails | undefined>> {
 	if (signal?.aborted) throw new Error("Operation aborted");
 	await access(filePath, constants.R_OK);
-	if (await detectImageTypeOfFile(filePath)) {
+	const vision = modelSupportsImageInput(ctx);
+	if (await detectImageTypeOfFile(filePath) || (!vision && await isLocalImageFile(filePath))) {
+		if (!vision) {
+			const text = await convertImage(filePath, signal, onUpdate, getMarkitdownCommand);
+			return readTextWindow(text, params, params.path);
+		}
+		if (params.query) throw new Error("Use read without query to view an image.");
 		return createReadToolDefinition(ctx.cwd).execute(
 			toolCallId,
 			{ path: filePath, offset: params.offset, limit: params.limit },
@@ -552,7 +524,7 @@ async function readLocalFile(
 			ctx,
 		);
 	}
-	return readTextWindow(filePath, params.offset, params.limit);
+	return readTextWindow(await readFile(filePath, { encoding: "utf8", signal }), params, normalizeToolPath(params.path));
 }
 
 async function runMarkitdown(
@@ -574,15 +546,12 @@ async function runMarkitdown(
 	}
 }
 
-async function convertDocumentAndRead(
-	toolCallId: string,
+async function convertDocument(
 	inputPath: string,
-	params: ReadToolInput,
 	signal: AbortSignal | undefined,
 	onUpdate: AgentToolUpdateCallback<ReadToolDetails | undefined> | undefined,
-	ctx: ExtensionToolContext,
 	getMarkitdownCommand: MarkitdownCommand,
-): Promise<AgentToolResult<ReadToolDetails | undefined>> {
+): Promise<string> {
 	const info = await stat(inputPath);
 	if (info.size > MAX_DOCUMENT_BYTES) {
 		throw new Error("Document exceeds 20MB limit for conversion");
@@ -603,7 +572,8 @@ async function convertDocumentAndRead(
 		if (!outputInfo || outputInfo.size === 0) {
 			throw new Error("markitdown produced no output");
 		}
-		return await readLocalFile(toolCallId, outputFile, params, signal, onUpdate, ctx);
+		if (outputInfo.size > MAX_DOCUMENT_BYTES) throw new Error("Extracted document text exceeds 20MB");
+		return await readFile(outputFile, { encoding: "utf8", signal });
 	} finally {
 		await rm(tempDir, { recursive: true, force: true });
 	}
@@ -615,15 +585,12 @@ async function runTesseract(inputPath: string, signal?: AbortSignal): Promise<st
 	return result.code === 0 && !result.killed ? result.stdout.trim() : "";
 }
 
-async function convertImageAndRead(
-	toolCallId: string,
+async function convertImage(
 	inputPath: string,
-	params: ReadToolInput,
 	signal: AbortSignal | undefined,
 	onUpdate: AgentToolUpdateCallback<ReadToolDetails | undefined> | undefined,
-	ctx: ExtensionToolContext,
 	getMarkitdownCommand: MarkitdownCommand,
-): Promise<AgentToolResult<ReadToolDetails | undefined>> {
+): Promise<string> {
 	const info = await stat(inputPath);
 	if (info.size > MAX_DOCUMENT_BYTES) {
 		throw new Error("Document exceeds 20MB limit for conversion");
@@ -649,9 +616,7 @@ async function convertImageAndRead(
 
 		const ocr = await runTesseract(inputPath, signal);
 		const parts = [ocr, markdown].filter((part) => part.length > 0);
-		const text = parts.length > 0 ? `${parts.join("\n\n")}\n` : NON_VISION_IMAGE_FALLBACK;
-		await writeFile(outputFile, text);
-		return await readLocalFile(toolCallId, outputFile, params, signal, onUpdate, ctx);
+		return parts.length > 0 ? `${parts.join("\n\n")}\n` : NON_VISION_IMAGE_FALLBACK;
 	} finally {
 		await rm(tempDir, { recursive: true, force: true });
 	}
@@ -699,22 +664,29 @@ async function readResponseBody(
 
 async function readHttpUrl(
 	toolCallId: string,
-	params: ReadToolInput,
+	url: URL,
+	params: ReadInput,
 	signal: AbortSignal | undefined,
 	onUpdate: AgentToolUpdateCallback<ReadToolDetails | undefined> | undefined,
 	ctx: ExtensionToolContext,
 	getMarkitdownCommand: MarkitdownCommand,
+	cache: ReadCache,
+	fetchPage: typeof safeFetch,
 ): Promise<AgentToolResult<ReadToolDetails | undefined>> {
-	const url = parseHttpUrl(params.path);
-	if (!url) {
-		throw new Error(`Not an http(s) URL: ${params.path}`);
-	}
+	const key = url.href;
+	const saved = cache.get(key);
+	if (saved) return readTextWindow(saved.text, params, saved.source);
+	const render = (text: string, source: string) => {
+		signal?.throwIfAborted();
+		cache.set(key, { source, text }, { ttl: WEB_CACHE_TTL_MS });
+		return readTextWindow(text, params, source);
+	};
 
 	const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
 	const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
 	let response: Response;
 	try {
-		response = await safeFetch(url, {
+		response = await fetchPage(url, {
 			signal: combined,
 			redirect: "follow",
 			headers: {
@@ -744,42 +716,20 @@ async function readHttpUrl(
 	const body = await readResponseBody(response, combined, maxBytes);
 	const imageExt = IMAGE_EXTENSIONS[detectImageType(body) ?? mime];
 
-	let filename: string;
-	let fileBody: Buffer;
-	let convert = false;
-	if (imageExt) {
-		filename = `content${imageExt}`;
-		fileBody = body;
-		convert = !modelSupportsImageInput(ctx);
-	} else {
-		const documentExt = documentExtensionForUrl(finalUrl, contentType, body);
-		if (documentExt) {
-			filename = `content${documentExt}`;
-			fileBody = body;
-			convert = true;
-		} else {
-			const text = decodeText(body, contentType);
-			if (isHtml(contentType, text)) {
-				filename = "content.md";
-				fileBody = Buffer.from(await htmlToMarkdown(text, finalUrl.href), "utf-8");
-			} else {
-				filename = `content${extensionForUrl(finalUrl, contentType)}`;
-				fileBody = Buffer.from(text, "utf-8");
-			}
-		}
+	const documentExt = imageExt ? undefined : documentExtensionForUrl(finalUrl, contentType, body);
+	const extension = imageExt ?? documentExt;
+	if (!extension) {
+		const text = decodeText(body, contentType);
+		return render(isHtml(contentType, text) ? await htmlToMarkdown(text, finalUrl.href) : text, finalUrl.href);
 	}
 
 	const tempDir = await mkdtemp(join(tmpdir(), "pi-enhanced-read-"));
-	const tempFile = join(tempDir, filename);
+	const tempFile = join(tempDir, `content${extension}`);
 	try {
-		await writeFile(tempFile, fileBody);
-		if (convert) {
-			if (imageExt) {
-				return await convertImageAndRead(toolCallId, tempFile, params, signal, onUpdate, ctx, getMarkitdownCommand);
-			}
-			return await convertDocumentAndRead(toolCallId, tempFile, params, signal, onUpdate, ctx, getMarkitdownCommand);
-		}
-		return await readLocalFile(toolCallId, tempFile, params, signal, onUpdate, ctx);
+		await writeFile(tempFile, body, { signal });
+		if (documentExt) return render(await convertDocument(tempFile, signal, onUpdate, getMarkitdownCommand), finalUrl.href);
+		if (!modelSupportsImageInput(ctx)) return render(await convertImage(tempFile, signal, onUpdate, getMarkitdownCommand), finalUrl.href);
+		return await readLocalFile(toolCallId, tempFile, params, signal, onUpdate, ctx, getMarkitdownCommand);
 	} finally {
 		await rm(tempDir, { recursive: true, force: true });
 	}
@@ -799,17 +749,17 @@ export function createEnhancedReadExtension(options: EnhancedReadOptions = {}) {
 
 	return function enhancedRead(pi: ExtensionAPI) {
 		const builtinRead = createReadToolDefinition(process.cwd());
+		const cache = new ReadCache();
 
 		pi.registerTool({
 			...builtinRead,
-			description: `Read a file, directory, or http(s) URL. Supports text files, images (jpg, png, gif, webp, bmp), and common documents (${DOCUMENT_TYPES_LABEL}) converted to Markdown with markitdown. When the current model does not support image input, images are converted to Markdown with markitdown and OCR instead of being omitted. Directories are listed (directories get a '/' suffix). HTML main content is converted to Markdown with Defuddle. Text output is capped at ${READ_MAX_LINES} lines or 8KB and prefixed with 1-based line numbers. Use grep first to locate relevant code, then offset/limit to read a targeted window.`,
+			executionMode: "sequential",
+			description: `Read a file, directory, or http(s) URL. Supports text files, images (jpg, png, gif, webp, bmp), and common documents (${DOCUMENT_TYPES_LABEL}). Office documents and web pages are converted to text for reading. Use query to find a heading or keyword in the text, or offset and limit to read a particular range. Text output is capped at ${READ_MAX_LINES} lines or 8KB and prefixed with 1-based line numbers.`,
 			promptSnippet: "Read files, directories, documents, or http(s) URLs",
 			promptGuidelines: [
-				"Use read to examine files instead of cat or sed.",
 				"Use read on a directory to list its contents.",
-				"Use read with an http(s) URL to fetch remote content instead of curl.",
-				"Use read on PDFs and Office documents; they are converted to Markdown automatically. Page through long conversions with offset/limit.",
-				"When the current model does not support image input, images are converted to Markdown with markitdown and OCR instead of being omitted.",
+				"Use query to find a passage in a large document. For citations, use the source name and the line number before │.",
+				"Images are read with OCR when the model cannot see them.",
 			],
 			parameters: Type.Object({
 				path: Type.String({
@@ -825,64 +775,44 @@ export function createEnhancedReadExtension(options: EnhancedReadOptions = {}) {
 						description: `Maximum number of lines to read (values above ${READ_MAX_LINES} are capped)`,
 					}),
 				),
+				query: Type.Optional(Type.String({ minLength: 1, maxLength: 160, description: "Heading, keyword or phrase to find, ignoring case. Returns a short passage from the first matching line; start at offset to find a later match." })),
 			}),
 			prepareArguments(args) {
-				if (!args || typeof args !== "object") return args as ReadToolInput;
+				if (!args || typeof args !== "object") return args as ReadInput;
 				const input = args as { path?: unknown; file_path?: unknown };
-				if (typeof input.path === "string") return args as ReadToolInput;
+				if (typeof input.path === "string") return args as ReadInput;
 				if (typeof input.file_path === "string") {
-					return { ...input, path: input.file_path } as ReadToolInput;
+					return { ...input, path: input.file_path } as ReadInput;
 				}
-				return args as ReadToolInput;
+				return args as ReadInput;
 			},
 			async execute(toolCallId, params, signal, onUpdate, ctx) {
 				if (signal?.aborted) throw new Error("Operation aborted");
-				const path = normalizeReadPath(params.path);
-				if (parseHttpUrl(path)) {
-					return readHttpUrl(toolCallId, { ...params, path }, signal, onUpdate, ctx, getMarkitdownCommand);
+				const path = normalizeToolPath(params.path);
+				const url = parseHttpUrl(path);
+				if (url) {
+					return readHttpUrl(toolCallId, url, { ...params, path }, signal, onUpdate, ctx, getMarkitdownCommand, cache, options.fetch ?? safeFetch);
 				}
-				const absolutePath = await resolveExistingLocalPath(path, ctx.cwd);
+				const absolutePath = resolveToolPath(params.path, ctx.cwd);
 				if (await isConvertibleLocalFile(absolutePath)) {
-					return convertDocumentAndRead(
-						toolCallId,
-						absolutePath,
-						params,
-						signal,
-						onUpdate,
-						ctx,
-						getMarkitdownCommand,
-					);
-				}
-				if (!modelSupportsImageInput(ctx) && (await isLocalImageFile(absolutePath))) {
-					return convertImageAndRead(
-						toolCallId,
-						absolutePath,
-						params,
-						signal,
-						onUpdate,
-						ctx,
-						getMarkitdownCommand,
-					);
+					const revision = await fileRevision(absolutePath);
+					let result: SourceText | undefined = cache.get(absolutePath, revision);
+					if (!result) {
+						const text = await convertDocument(absolutePath, signal, onUpdate, getMarkitdownCommand);
+						if (await fileRevision(absolutePath) !== revision) throw new Error("The document changed during conversion. Read it again.");
+						result = { source: absolutePath, text };
+						cache.set(absolutePath, result, { revision });
+					}
+					return readTextWindow(result.text, params, path);
 				}
 				try {
-					const result = await readLocalFile(toolCallId, absolutePath, params, signal, onUpdate, ctx);
-					if (!modelSupportsImageInput(ctx) && hasImageContent(result)) {
-						return convertImageAndRead(
-							toolCallId,
-							absolutePath,
-							params,
-							signal,
-							onUpdate,
-							ctx,
-							getMarkitdownCommand,
-						);
-					}
-					return result;
+					return await readLocalFile(toolCallId, absolutePath, params, signal, onUpdate, ctx, getMarkitdownCommand);
 				} catch (error) {
 					if (!isDirectoryReadError(error)) throw error;
+					if (params.query) throw new Error("Pass a file path to search its text. Use read without query to list a folder.");
 					return createLsToolDefinition(ctx.cwd).execute(
 						toolCallId,
-						{ path: absolutePath, limit: params.limit },
+						{ path: absolutePath, limit: Math.min(params.limit ?? MAX_LIST_ENTRIES, MAX_LIST_ENTRIES) },
 						signal,
 						onUpdate,
 						ctx,

@@ -75,6 +75,13 @@ export async function runUiSmoke(window: BrowserWindow, supervisor: Supervisor):
 		})()`);
 		if (Math.abs(insets.left - insets.right) > 0.5) throw new Error(`Attach and send buttons are not aligned: ${JSON.stringify(insets)}`);
 		console.log(`[smoke] attach and send buttons are inset equally (${insets.left}px)`);
+		await page(`[...document.querySelectorAll("button")].find((button) => button.textContent === "Find a file").click()`);
+		await waitFor("the file starter to prepare the draft", () => page<boolean>(`document.querySelector("[data-testid=message-input]").value.startsWith("Find a file in the shared folder")`));
+		await page(`(() => {
+			const box = document.querySelector("[data-testid=message-input]");
+			Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(box, "");
+			box.dispatchEvent(new Event("input", { bubbles: true }));
+		})()`);
 
 		const prompt = process.env.INHOUSE_SMOKE_PROMPT ?? "List the files in the shared folder, then tell me in one sentence what you can help with.";
 		await page(`(() => {

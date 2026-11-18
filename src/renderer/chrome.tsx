@@ -516,10 +516,11 @@ export function ProjectPicker(props: { workspace: string; recent: string[]; disa
 }
 
 /**
- * The model's name under the message box, which opens the list of models this
- * Mac can run. With only one to offer it is a plain label.
+ * Under the message box: whether the model in use is the smart or the fast one,
+ * which opens the list of models this Mac can run. Model names stay hidden.
+ * With only one to offer it is a plain label.
  */
-export function ModelPicker(props: { name: string; current: string; disabled: boolean; onChoose(id: string): void }) {
+export function ModelPicker(props: { label: string; description: string; current: string; disabled: boolean; onChoose(id: string): void }) {
 	const [open, setOpen] = useState(false);
 	const [models, setModels] = useState<ModelChoice[]>([]);
 	const root = useDismiss(open, setOpen);
@@ -539,8 +540,8 @@ export function ModelPicker(props: { name: string; current: string; disabled: bo
 
 	if (models.length < 2) {
 		return (
-			<span className="truncate px-2" title="This model runs on your Mac">
-				{props.name}
+			<span className="truncate px-2" title={props.description ? `${props.description} Runs on your Mac.` : "Runs on your Mac"}>
+				{props.label}
 			</span>
 		);
 	}
@@ -553,10 +554,10 @@ export function ModelPicker(props: { name: string; current: string; disabled: bo
 				aria-haspopup="menu"
 				aria-expanded={open}
 				disabled={props.disabled}
-				title="This model runs on your Mac. Click to use another one."
+				title={`${props.description} Runs on your Mac. Click to switch.`}
 				onClick={() => setOpen((value) => !value)}
 			>
-				<span className="truncate">{props.name}</span>
+				<span className="truncate">{props.label}</span>
 				<ChevronIcon />
 			</button>
 			{open && (
@@ -570,7 +571,7 @@ export function ModelPicker(props: { name: string; current: string; disabled: bo
 					data-testid="model-menu"
 					ref={menu}
 				>
-					<p className="px-2 pt-1 pb-1.5 text-[0.78rem] text-muted">Models run on this Mac. Switching takes a few seconds.</p>
+					<p className="px-2 pt-1 pb-1.5 text-[0.78rem] text-muted">These run on this Mac. Switching takes a few seconds.</p>
 					{models.map((model) => {
 						const active = model.id === props.current;
 						return (
@@ -586,12 +587,10 @@ export function ModelPicker(props: { name: string; current: string; disabled: bo
 								}}
 							>
 								<span className="min-w-0 flex-1">
-									<span className="block truncate">{model.name}</span>
-									{(model.trait || !model.installed) && (
-										<span className="block text-[0.78rem] text-muted">
-											{[model.trait, !model.installed && `${formatBytes(model.downloadBytes)} download`].filter(Boolean).join(" · ")}
-										</span>
-									)}
+									<span className="block truncate">{model.trait}</span>
+									<span className="block text-[0.78rem] text-muted">
+										{[model.description, !model.installed && `${formatBytes(model.downloadBytes)} download`].filter(Boolean).join(" · ")}
+									</span>
 								</span>
 								{active && <CheckIcon />}
 							</button>
