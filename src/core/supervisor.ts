@@ -413,6 +413,9 @@ export class Supervisor {
 			chat.collection = collection;
 			this.writeAccess(chat);
 			await chat.agent.prompt(withAttachments(text, files));
+			// Stop pressed while pi was still taking the message: its abort found no
+			// reply to stop, and the reply has begun since.
+			if (chat.stopping && chat.busy) await chat.agent.abort();
 		} catch (error) {
 			chat.busy = false;
 			this.emitChats();
@@ -424,8 +427,12 @@ export class Supervisor {
 		const chat = this.live.get(chatId);
 		if (!chat?.busy) return;
 		chat.stopping = true;
-		await chat.ready;
-		if (chat.busy && this.live.has(chatId)) await chat.agent.abort();
+		// An assistant that failed to start has no reply to stop; sending reports that failure.
+		const started = await chat.ready.then(
+			() => true,
+			() => false,
+		);
+		if (started && chat.busy && this.live.has(chatId)) await chat.agent.abort();
 	}
 
 	answerDialog(chatId: string, id: string, response: DialogResponse): void {
