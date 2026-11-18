@@ -201,7 +201,8 @@ function bundleAgent() {
 				private: true,
 				type: "module",
 				dependencies: { ...dependencies, ...extensionsPackage.dependencies },
-				overrides: { ...dependencies, undici: "$undici", "minimatch@>=7 <11.0.1": "11.0.1" },
+				// undici is named by version, not as "$undici": npm 10 (Node 22, as in CI) cannot resolve that reference.
+				overrides: { ...dependencies, undici: extensionsPackage.dependencies.undici, "minimatch@>=7 <11.0.1": "11.0.1" },
 			},
 			undefined,
 			"\t",

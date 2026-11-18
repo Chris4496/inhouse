@@ -40,6 +40,10 @@ process.env.PATH = [join(RUNTIME, "bin"), "/usr/bin", "/bin"].join(":");
 process.env.PI_CODING_AGENT_DIR = join(temp, "agent");
 process.env.PI_OFFLINE = "1";
 process.env.INHOUSE_MARKITDOWN = join(RUNTIME, "python", "bin", "markitdown");
+// What the app shares with the assistant: the workspace. grep leaves out what the guard would refuse.
+const accessFile = join(temp, "access.json");
+writeFileSync(accessFile, JSON.stringify({ roots: [workspace], files: [], web: false, full: false }));
+process.env.INHOUSE_ACCESS_FILE = accessFile;
 
 // Fixtures.
 const write = (path, text) => writeFileSync(join(workspace, path), text);
@@ -50,6 +54,9 @@ write("heavy.txt", Array.from({ length: 150 }, (_, index) => `${String(index + 1
 write("needles.txt", Array.from({ length: 40 }, (_, index) => `needle ${index + 1} ${"hay ".repeat(150)}`).join("\n"));
 write("folder/a.txt", "a\n");
 write("folder/inner/b.txt", "b\n");
+mkdirSync(join(workspace, "keys"));
+write("keys/.env", "API_TOKEN=secret\n");
+write("keys/notes.txt", "API_TOKEN goes in the settings\n");
 for (let index = 1; index <= 120; index++) write(`large-folder/entry-${String(index).padStart(3, "0")}.txt`, "");
 // A 1x1 PNG.
 writeFileSync(
@@ -142,6 +149,8 @@ const cases = {
 	"grep: output is cut at 8 KB": () => call("grep", { pattern: "needle", path: "needles.txt" }),
 	"grep: a folder": () => call("grep", { pattern: "^[ab]$", path: "folder" }),
 	"grep: no matches": () => call("grep", { pattern: "nothing-here", path: "short.txt" }),
+	"grep: matches in protected files are left out": () => call("grep", { pattern: "API_TOKEN", path: "keys" }),
+	"grep: a protected file alone gives no matches": () => call("grep", { pattern: "secret", path: "keys" }),
 };
 
 // The system prompt as pi builds it around the app's own, then as the app's extension ends it.

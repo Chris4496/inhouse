@@ -5,7 +5,8 @@
  * - file tools only touch the shared folder and files the user attached,
  *   unless the user switched on full access; then they reach the rest of the
  *   computer, except for hidden files and folders, credential stores, app
- *   data and system locations
+ *   data and system locations (protect.ts). Credentials and app data stay
+ *   off limits inside the shared folder too, which may be the home folder.
  * - replacing an existing file needs the user's confirmation, and so does
  *   every delete
  * - web access can be switched off, and never reaches this machine or the LAN
@@ -20,11 +21,12 @@
 
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, dirname, sep } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { loadAccess } from "./access.ts";
 import { isPrivateHost } from "./net-address.ts";
 import { canonical, MAX_LIST_ENTRIES, normalizeToolPath, resolveBuiltinToolPath, resolveToolPath } from "./paths.ts";
+import { isInside, refusalFor } from "./protect.ts";
 import { TOOL_CATALOG, toolsFor } from "./tool-catalog.ts";
 
 /** Refusals allowed per request before the tools are switched off. */
@@ -50,23 +52,6 @@ const SEARCH_OFF_LINE =
 const WEB_OFF =
 	"\n\nIMPORTANT: web access is off right now. When a request needs the web, your reply must say: \"Web search is off. Turn on the Search button in the message box and ask again.\" Then offer what you can do from their files or from what you already know, noting it may be out of date.";
 
-/** Where passwords and keys are kept under the home folder; named so the refusal can say why. */
-const SECRET_HOME_PATHS = [
-	".ssh",
-	".aws",
-	".azure",
-	".gnupg",
-	".kube",
-	".docker",
-	".netrc",
-	".npmrc",
-	".pypirc",
-	".git-credentials",
-	".config/gh",
-	".config/gcloud",
-];
-/** Cloud drives sit under ~/Library but hold ordinary documents. */
-const LIBRARY_DOCUMENTS = ["Mobile Documents", "CloudStorage"];
 /** Replaces the prompt's "shared folder only" rules while full access is on. */
 const FULL_ACCESS_RULES: Array<[startsWith: string, replacement: string]> = [
 	[
@@ -82,35 +67,6 @@ const FULL_ACCESS_RULES: Array<[startsWith: string, replacement: string]> = [
 interface Refusal {
 	block: true;
 	reason: string;
-}
-
-function isInside(path: string, root: string): boolean {
-	return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
-}
-
-/**
- * What full access still keeps away from the model, as a phrase for the
- * refusal. Reading is refused for app data and for hidden files and folders,
- * where tools keep keys, tokens and shell history; a list of known places
- * would always miss some. Writing is also refused wherever a file could change
- * how the computer or an app behaves: outside the home folder and external
- * drives, and inside app bundles.
- */
-function protectedFromFullAccess(path: string, write: boolean): string | undefined {
-	// The disk ignores case, so ~/.SSH is ~/.ssh.
-	const target = path.toLowerCase();
-	const home = canonical(homedir()).toLowerCase();
-	const within = (...parts: string[]) => isInside(target, join(home, ...parts).toLowerCase());
-	const parts = target.split(sep);
-
-	if (within("Library") && !LIBRARY_DOCUMENTS.some((folder) => within("Library", folder))) return "it holds app data and saved passwords";
-	if (SECRET_HOME_PATHS.some((entry) => within(entry)) || /^\.env(\..+)?$/.test(basename(target))) return "it holds passwords or keys";
-	if (parts.some((part) => part.startsWith("."))) return "hidden files and folders hold settings, keys and history";
-	if (!write) return undefined;
-
-	if (!isInside(target, home) && !isInside(target, "/volumes")) return "it is a system location";
-	if (parts.some((part) => part.endsWith(".app"))) return "it is inside an app";
-	return undefined;
 }
 
 /** The most recent web on/off note in this chat, if any. */
@@ -236,21 +192,18 @@ export default function (pi: ExtensionAPI) {
 			return { block: true, reason: `The path "${rawPath}" could not be resolved. Check the file or folder name.` };
 		}
 		const roots = access.roots.map(canonical);
-		const inRoot = roots.some((root) => isInside(path, root));
-		const attached = tool.access === "file-or-web" && access.files.map(canonical).includes(path);
-		if (!inRoot && !attached && access.full) {
-			const why = protectedFromFullAccess(path, tool.change !== undefined);
-			if (why) {
-				const action = tool.change === "write" ? "saved there" : tool.change === "trash" ? "deleted" : "opened";
-				return {
-					block: true,
-					reason: `"${rawPath}" is protected: ${why}. It cannot be ${action}, even with full access. Do not retry; tell the user.`,
-				};
-			}
-		} else if (!inRoot && !attached) {
+		const refusal = refusalFor(path, access, { write: tool.change !== undefined, attachable: tool.access === "file-or-web" });
+		if (refusal && "outside" in refusal) {
 			return {
 				block: true,
 				reason: `"${rawPath}" is outside the folder the user shared, so it cannot be opened. Only ${ctx.cwd} and attached files are available. ${USER_OPTIONS}`,
+			};
+		}
+		if (refusal) {
+			const action = tool.change === "write" ? "saved there" : tool.change === "trash" ? "deleted" : "opened";
+			return {
+				block: true,
+				reason: `"${rawPath}" is protected: ${refusal.protected}. It cannot be ${action}${access.full ? ", even with full access" : ""}. Do not retry; tell the user.`,
 			};
 		}
 
@@ -268,9 +221,9 @@ export default function (pi: ExtensionAPI) {
 		if (tool.change === "trash" && existsSync(path)) {
 			const home = canonical(homedir());
 			const folder = statSync(path).isDirectory();
-			// Folders that hold everything else: the shared folder, the home folder and
-			// the folders directly in it, and a whole disk.
-			if (roots.includes(path) || path === home || (folder && dirname(path) === home) || dirname(path) === `${sep}Volumes`) {
+			// Folders that hold everything else: the shared folder and the folders it
+			// is in, the home folder and the folders directly in it, and a whole disk.
+			if (roots.some((root) => isInside(root, path)) || path === home || (folder && dirname(path) === home) || dirname(path) === `${sep}Volumes`) {
 				return { block: true, reason: `"${rawPath}" is a main folder and cannot be deleted. Delete the items inside it one at a time. Do not retry; tell the user.` };
 			}
 			if (!ctx.hasUI) return { block: true, reason: "The user cannot be asked right now, so nothing can be deleted." };

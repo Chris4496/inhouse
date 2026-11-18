@@ -185,6 +185,45 @@ const tests = {
 		assert.equal(await guarded.call("delete", { path: "~/Documents/report.txt" }), undefined);
 		setAccess({ roots: [workspace], files: [], web: true });
 	},
+	async "a folder that holds the shared folder cannot be deleted"() {
+		const shared = join(home, "Documents", "Work", "Inhouse");
+		mkdirSync(shared, { recursive: true });
+		for (const full of [false, true]) {
+			setAccess({ roots: [shared], files: [], web: true, full });
+			const guarded = createHarness();
+			guarded.state.confirmAnswer = true;
+			assert.match((await guarded.call("delete", { path: "~/Documents/Work" }))?.reason ?? "", full ? /main folder/ : /outside the folder/);
+		}
+		setAccess({ roots: [workspace], files: [], web: true });
+	},
+	async "with the home folder shared, keys, settings and app data stay off limits"() {
+		writeFileSync(join(home, ".zshrc"), "export PATH");
+		writeFileSync(join(home, "Documents", ".env"), "TOKEN=x");
+		for (const full of [false, true]) {
+			setAccess({ roots: [home], files: [], web: true, full });
+			const refused = async (tool, path) => {
+				const result = await createHarness().call(tool, { path, content: "x" });
+				assert.match(result?.reason ?? "", /is protected/, `${tool} ${path} (full access ${full})`);
+			};
+			await refused("read", "~/.ssh/id_ed25519");
+			await refused("grep", "~/.ssh");
+			await refused("read", "~/.zshrc");
+			await refused("write", "~/.zshrc");
+			await refused("write", "~/.ssh/authorized_keys");
+			await refused("read", "~/Documents/.env");
+			await refused("ls", "~/Library/Keychains");
+			const guarded = createHarness();
+			assert.equal(await guarded.call("read", { path: "~/Documents/report.txt" }), undefined);
+			assert.equal(await guarded.call("read", { path: join(home, "Library", "Mobile Documents") }), undefined);
+			assert.equal(await guarded.call("grep", { pattern: "x", path: "~" }), undefined, "grep leaves protected files out itself");
+		}
+		// A folder the user shared inside a protected place on purpose stays usable.
+		const appFolder = join(home, "Library", "Application Support", "Notes");
+		mkdirSync(appFolder, { recursive: true });
+		setAccess({ roots: [appFolder], files: [], web: true });
+		assert.equal(await createHarness().call("write", { path: join(appFolder, "todo.txt"), content: "x" }), undefined);
+		setAccess({ roots: [workspace], files: [], web: true });
+	},
 	async "full access reads ordinary files but no hidden ones"() {
 		setAccess({ roots: [workspace], files: [], web: true, full: true });
 		const guarded = createHarness();

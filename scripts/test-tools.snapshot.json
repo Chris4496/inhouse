@@ -330,6 +330,22 @@
 					"text": "No matches found"
 				}
 			]
+		},
+		"grep: matches in protected files are left out": {
+			"content": [
+				{
+					"type": "text",
+					"text": "notes.txt:1: API_TOKEN goes in the settings\n\n[Matches in protected files (passwords, keys, hidden files or app data) were left out]"
+				}
+			]
+		},
+		"grep: a protected file alone gives no matches": {
+			"content": [
+				{
+					"type": "text",
+					"text": "No matches found\n\n[Matches in protected files (passwords, keys, hidden files or app data) were left out]"
+				}
+			]
 		}
 	}
 }
