@@ -43,7 +43,7 @@ export const TOOL_CATALOG: readonly AppTool[] = [
 	},
 	{
 		name: "search", collections: ["research"], access: "web", extension: "web-search/index.ts",
-		description: "Search the web once per step. Use read to open a result when you need its page content.",
+		description: "Search the web for links and snippets. Use read to open a source page.",
 	},
 	{
 		name: "ask", collections: ["documents", "research", "files"], access: "dialog", extension: "ask.ts",

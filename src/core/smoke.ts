@@ -31,6 +31,7 @@ interface ToolRun {
 	args: unknown;
 	isError?: boolean;
 	result?: string;
+	resultCount?: number;
 }
 
 /** What each live chat has produced since it was last asked something. */
@@ -57,11 +58,12 @@ function onAgentEvent(chatId: string, event: AgentEvent): void {
 	} else if (event.type === "tool_execution_start") {
 		run.tools.push({ name: event.toolName as string, args: event.args });
 	} else if (event.type === "tool_execution_end") {
-		const result = event.result as { content?: Array<{ text?: string }> } | undefined;
+		const result = event.result as { content?: Array<{ text?: string }>; details?: { resultCount?: number } } | undefined;
 		const tool = run.tools.at(-1);
 		if (tool) {
 			tool.isError = event.isError as boolean;
 			tool.result = result?.content?.[0]?.text?.slice(0, 160);
+			tool.resultCount = result?.details?.resultCount;
 		}
 	} else if (event.type === "extension_ui_request" && event.method === "confirm") {
 		supervisor.answerDialog(chatId, event.id as string, { confirmed: true });
@@ -272,7 +274,7 @@ image.save("${picture}")`,
 	}
 	if (process.env.INHOUSE_SMOKE_WEB) {
 		const web = await ask("Search the web: what is the capital of Australia? Name one source.");
-		expect(web.tools.some((tool) => tool.name === "search" && !tool.isError), "searched the web with the bundled ddgs");
+		expect(web.tools.some((tool) => tool.name === "search" && !tool.isError && (tool.resultCount ?? 0) > 0), "found web sources with the bundled ddgs");
 	}
 }
 
