@@ -17,6 +17,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(join(ROOT, "build", "runtime", "agent", "package.json"));
 const { createJiti } = require("jiti");
 const guard = (await createJiti(import.meta.url).import(join(ROOT, "agent", "extensions", "guard.ts"))).default;
+const localModel = (await createJiti(import.meta.url).import(join(ROOT, "agent", "extensions", "local-model.ts"))).default;
 
 const temp = realpathSync(mkdtempSync(join(tmpdir(), "inhouse-guard-")));
 const workspace = join(temp, "shared");
@@ -74,6 +75,23 @@ function createHarness() {
 }
 
 const tests = {
+	async "Answer now disables thinking and tools for one reply"() {
+		const guarded = createHarness();
+		let beforeRequest;
+		localModel({ on: (_event, handler) => { beforeRequest = handler; } });
+		const payload = { chat_template_kwargs: { enable_thinking: true, other: "kept" } };
+		setAccess({ roots: [workspace], web: true, answerNow: true });
+		assert.match(guarded.start().systemPrompt, /Give the final answer directly/);
+		assert.deepEqual(guarded.state.activeTools, []);
+		assert.equal((await guarded.call("read", { path: "notes.txt" })).block, true);
+		assert.deepEqual(beforeRequest({ payload }), {
+			chat_template_kwargs: { enable_thinking: false, other: "kept" }, parallel_tool_calls: false, tool_choice: "none",
+		});
+		setAccess({ roots: [workspace], files: [], web: true });
+		guarded.start();
+		assert.deepEqual(guarded.state.activeTools, ALL_TOOLS);
+		assert.deepEqual(beforeRequest({ payload }), { ...payload, parallel_tool_calls: false });
+	},
 	async "allows files inside the shared folder"() {
 		const guarded = createHarness();
 		assert.equal(await guarded.call("read", { path: "notes.txt" }), undefined);

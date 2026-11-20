@@ -2,7 +2,8 @@
 
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatSummary, ModelChoice, Theme } from "../shared/types.ts";
-import { fileName, formatBytes, Logo, Spinner, useSlidingText } from "./components.tsx";
+import { fileName, Spinner } from "./chat-elements.tsx";
+import { formatBytes, Logo, useSlidingText } from "./components.tsx";
 import { cn, ghostButton, iconButton, primaryButton } from "./ui.ts";
 
 function Icon({ children, size = 16 }: { children: ReactNode; size?: number }) {

@@ -157,6 +157,7 @@ export interface DeskApi {
 	deleteChat(key: string): Promise<void>;
 	prompt(chatId: string, text: string, files: string[], collection?: ToolCollection): Promise<void>;
 	stop(chatId: string): Promise<void>;
+	answerNow(chatId: string): Promise<void>;
 	answerDialog(chatId: string, id: string, response: DialogResponse): Promise<void>;
 
 	pickFiles(): Promise<string[]>;

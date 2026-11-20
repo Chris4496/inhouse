@@ -7,6 +7,7 @@ interface Access {
 	web: boolean;
 	full: boolean;
 	collection: ToolCollection;
+	answerNow: boolean;
 }
 
 export function loadAccess(): Access {
@@ -20,10 +21,11 @@ export function loadAccess(): Access {
 				web: data.web === true,
 				full: data.full === true,
 				collection: isToolCollection(data.collection) ? data.collection : "general",
+				answerNow: data.answerNow === true,
 			};
 		}
 	} catch {
 		// The access file can disappear when its chat closes.
 	}
-	return { roots: [], files: [], web: false, full: false, collection: "general" };
+	return { roots: [], files: [], web: false, full: false, collection: "general", answerNow: false };
 }

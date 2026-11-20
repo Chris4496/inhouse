@@ -14,6 +14,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isPrivateAddress, isPrivateHost } from "../agent/extensions/net-address.ts";
+import { ANSWER_NOW_PROMPT } from "../src/shared/attachments.ts";
 import { downloadWeightFile, partialWeightBytes } from "../src/core/models.ts";
 import { readAttachmentGrants, readMessages, removeAttachmentGrants, writeAttachmentGrants } from "../src/core/sessions.ts";
 import { chatReducer, chatsReducer, initialChat } from "../src/renderer/state.ts";
@@ -23,6 +24,26 @@ const agent = (event, at = 0) => ({ type: "agent", event, at });
 const run = (actions, state = initialChat) => actions.reduce(chatReducer, state);
 
 const tests = {
+	"Answer now keeps the same reply open and hides the interrupted attempt's stop notice"() {
+		const state = run([
+			{ type: "user", text: "What did we find?", files: [], at: 1 },
+			agent({ type: "message_start", message: { role: "assistant" } }),
+			agent({ type: "desk_answer_now" }),
+			agent({ type: "message_end", message: { role: "assistant", stopReason: "aborted" } }),
+			agent({ type: "message_end", message: { role: "user", content: ANSWER_NOW_PROMPT, timestamp: 5 } }),
+			agent({ type: "message_start", message: { role: "assistant" } }),
+			agent({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "The answer." } }),
+		]);
+		assert.equal(state.busy, true);
+		assert.equal(state.answeringNow, true);
+		assert.equal(state.items.filter((item) => item.kind === "user").length, 1);
+		assert.equal(state.items[0].time, 1);
+		assert.equal(state.items.filter((item) => item.kind === "notice").length, 0);
+		assert.equal(state.items.at(-1).text, "The answer.");
+		const done = run([agent({ type: "agent_settled" })], state);
+		assert.equal(done.busy, false);
+		assert.equal(done.answeringNow, undefined);
+	},
 	"a streamed reply builds up from its pieces alone"() {
 		const state = run([
 			{ type: "user", text: "Hi", files: [], at: 1 },

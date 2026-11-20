@@ -2,8 +2,9 @@ import { type DragEvent, Fragment, type KeyboardEvent, useCallback, useEffect, u
 import { createRoot } from "react-dom/client";
 import type { ToolCollection } from "../../agent/extensions/tool-catalog.ts";
 import type { ChatList, ChatSummary, DeskApi, DialogResponse, Settings, Status } from "../shared/types.ts";
+import { fileName, Spinner, Steps, ToolRow, UserMessageBubble } from "./chat-elements.tsx";
 import { ArrowUpIcon, ComposeIcon, FolderIcon, GlobeIcon, ModelPicker, PlusIcon, ProjectPicker, Sidebar, SidebarIcon, StopIcon } from "./chrome.tsx";
-import { DialogSheet, fileName, Logo, Markdown, MessageMeta, readableText, Setup, Spinner, Steps, Thought, ToolRow, useSlidingText } from "./components.tsx";
+import { DialogSheet, Logo, Markdown, MessageMeta, readableText, Setup, Thought, useSlidingText } from "./components.tsx";
 import { type ChatAction, type ChatState, chatReducer, chatsReducer, initialChat, type Item } from "./state.ts";
 import { button, card, chip, cn, ghostButton, iconButton, primaryButton } from "./ui.ts";
 
@@ -414,6 +415,19 @@ function App() {
 					<DialogSheet dialog={chat.dialog} onAnswer={answerDialog} key={chat.dialog.id} />
 				</div>
 			)}
+			{chat.busy && chatId && !preview && !chat.answeringNow && (
+				<div className="mb-2 flex justify-end">
+					<button
+						type="button"
+						className={cn(button, "px-3 py-1.5 text-sm")}
+						data-testid="answer-now"
+						title="Stop this attempt and answer with thinking off"
+						onClick={() => void window.desk.answerNow(chatId)}
+					>
+						Answer now
+					</button>
+				</div>
+			)}
 			<div className={cn(card, "px-3.5 pt-3 pb-2.5 focus-within:border-muted")}>
 				{files.length > 0 && (
 					<div className="mb-2 flex flex-wrap gap-1.5">
@@ -669,7 +683,7 @@ function App() {
 										}
 										if (piece.part !== "other") return null;
 										const item = piece.item;
-										if (item.kind === "tool") return <ToolRow item={item} workspace={workspace} key={item.id} />;
+										if (item.kind === "tool") return <ToolRow item={item} workspace={workspace} onOpenFile={(path) => void window.desk.openFile(path)} key={item.id} />;
 										return (
 											<p className={cn("text-[0.9rem]", item.tone === "error" ? "text-danger" : "text-muted")} key={item.id}>
 												{item.text}
@@ -681,19 +695,7 @@ function App() {
 										<Fragment key={turn.key}>
 											{user && (
 												<div className="flex max-w-[85%] flex-col gap-1 self-end" data-testid="user-message" key={user.id}>
-													{/* self-end: the bubble hugs its text instead of stretching to the width of the time line below. */}
-													<div className="self-end rounded-[14px] bg-bubble px-3.5 py-2">
-														{user.files.length > 0 && (
-															<div className="mb-1.5 flex flex-wrap gap-1.5">
-																{user.files.map((file) => (
-																	<span className={cn(chip, "!bg-surface")} key={file} title={file}>
-																		<span className="truncate">{fileName(file)}</span>
-																	</span>
-																))}
-															</div>
-														)}
-														<p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{user.text}</p>
-													</div>
+													<UserMessageBubble text={user.text} files={user.files} />
 													<MessageMeta time={user.time} text={user.text} align="end" />
 												</div>
 											)}

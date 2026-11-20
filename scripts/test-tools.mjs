@@ -165,6 +165,25 @@ const prompt = endPrompt(
 const actual = { prompt: clean(prompt), tools: { read: describe(tools.read), grep: describe(tools.grep) }, results: {} };
 for (const [name, run] of Object.entries(cases)) actual.results[name] = await run();
 if (!update) {
+	for (const path of ["long.txt", "wide.txt"]) {
+		const lines = readFileSync(join(workspace, path), "utf8").split("\n");
+		const expectedText = lines.map((line, index) => `${index + 1}│${line}`).join("\n");
+		const result = await call("read", { path, all: true });
+		assert.equal(result.content?.[0]?.text, `Source: ${path}\n\n${expectedText}\n\n[Showing lines 1-${lines.length} of ${lines.length}.]`);
+		assert.equal(result.details, undefined);
+	}
+	assert.deepEqual(await call("read", { path: "long.txt", all: false }), actual.results["read: a long file is cut at 200 lines"]);
+	for (const range of [{ offset: 2 }, { limit: 2 }, { query: "line" }]) {
+		const result = await call("read", { path: "long.txt", all: true, ...range });
+		assert.match(result.error, /omit offset, limit, and query/);
+	}
+	console.log("PASS read returns all text only when requested and rejects conflicting range options");
+
+	const fullSheet = await call("read", { path: "sales.xlsx", all: true });
+	assert.match(fullSheet.content?.[0]?.text, /\[Showing lines 1-303 of 303\.\]$/);
+	assert.equal(fullSheet.details, undefined);
+	console.log("PASS read returns the full converted spreadsheet when requested");
+
 	const listing = await call("read", { path: "large-folder", limit: 200 });
 	assert.equal(listing.content?.[0]?.text.match(/^entry-/gm)?.length, 100, "read caps directory listings at 100 entries");
 
@@ -200,17 +219,113 @@ if (!update) {
 	const searchAccess = join(temp, "search-access.json");
 	writeFileSync(searchAccess, JSON.stringify({ collection: "research", web: true }));
 	process.env.INHOUSE_ACCESS_FILE = searchAccess;
+	const bridge = spawnSync(python, ["-c", `
+import runpy, sys
+
+bridge = runpy.run_path(sys.argv[1])
+yahoo = bridge["YahooWeb"]
+engine = yahoo.__new__(yahoo)
+html = """
+<div class="relsrch">
+  <div class="compTitle"><a href="https://first.example/"><h3>First result</h3></a></div>
+  <div class="compText">First snippet</div>
+  <div class="relsrch">
+    <div class="compTitle"><a href="https://second.example/"><h3>Second result</h3></a></div>
+    <div class="compText">Second snippet</div>
+  </div>
+</div>
+<section>
+  <div class="grp grp-talgo">
+    <div class="compTitle">
+      <h3><a class="s-title" href="https://third.example/"><span class="title-url">URL chrome</span>Third <b>result</b></a></h3>
+    </div>
+  </div>
+  <div class="grp grp-talgo-ext">
+    <div class="compText">Third snippet</div>
+    <section>Related results and unrelated links</section>
+  </div>
+</section>
+"""
+results = engine.post_extract_results(engine.extract_results(html))
+assert [(hit.title, hit.href, hit.body) for hit in results] == [
+    ("First result", "https://first.example/", "First snippet"),
+    ("Second result", "https://second.example/", "Second snippet"),
+    ("Third result", "https://third.example/", "Third snippet"),
+]
+
+class FakeSearch:
+    def __init__(self, responses):
+        self.responses = iter(responses)
+        self.calls = []
+
+    def text(self, query, *, max_results, backend):
+        self.calls.append((query, max_results, backend))
+        response = next(self.responses)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+search = bridge["search"]
+query = 'site:example.com "official policy"'
+result = [{"href": "https://example.com/policy"}]
+normal = FakeSearch([result])
+assert search(normal, query, 5) == result
+assert normal.calls == [(query, 5, "yahoo")]
+for first in ([], bridge["DDGSException"]("Provider unavailable")):
+    fallback = FakeSearch([first, result])
+    assert search(fallback, query, 5) == result
+    assert len(fallback.calls) == 2 and all(call[0] == query for call in fallback.calls)
+`, join(RUNTIME, "agent", "extensions", "web-search", "ddgs_bridge.py")], { encoding: "utf8" });
+	assert.equal(bridge.status, 0, bridge.stderr);
+	console.log("PASS provider parsing keeps titles, URLs, and snippets together across layouts");
+
 	const search = await jiti.import(join(RUNTIME, "agent", "extensions", "web-search", "index.ts"), { default: true });
+	const attempts = [];
+	let response = {
+		code: 0,
+		stdout: JSON.stringify([
+			{ title: "Official guide", url, description: "Policy summary" },
+			{ title: "Duplicate", url },
+			{ title: "Local file", url: "file:///example" },
+			{ title: "Hidden credentials", url: "https://user:password@example.com/policy" },
+			...Array.from({ length: 5 }, (_, index) => ({ title: `Guide ${index + 2}`, url: `https://example.com/policy/${index}` })),
+		]),
+	};
 	search({
 		...fakePi,
-		exec: async () => ({ code: 0, stdout: JSON.stringify([{ title: "Guide", url, description: "Policy summary" }]), stderr: "" }),
+		exec: async (_command, args) => {
+			attempts.push(args.slice(1));
+			return response;
+		},
 	});
-	const searchUpdates = [];
-	const result = await registered.get("search").execute("search", { query: "policy" }, undefined, (update) => searchUpdates.push(update.content[0].text));
-	assert.match(result.content[0].text, /Guide\nURL: https:\/\/example\.com\/policy\nDescription: Policy summary/);
-	assert.match(result.content[0].text, /Use read with a result URL/);
-	assert.ok(!searchUpdates.includes("Fetching pages..."));
-	console.log("PASS Research search discovers sources without fetching them");
+	const tool = registered.get("search");
+	assert.deepEqual(Object.keys(tool.parameters.properties), ["query"]);
+	const discover = (query, signal) => tool.execute("search", { query }, signal);
+	const query = 'site:example.com "official policy"';
+	const result = await discover(query);
+	assert.deepEqual(attempts.splice(0), [[query, "5"]]);
+	assert.match(result.content[0].text, /1\. Official guide\nhttps:\/\/example\.com\/policy\nPolicy summary/);
+	assert.equal(result.details.resultCount, 5);
+	assert.equal(new Set(result.details.hits.map((hit) => hit.url)).size, 5);
+	assert.doesNotMatch(result.content[0].text, /Duplicate|file:|password/);
+	console.log("PASS search keeps the query intact and returns five links and snippets in provider order");
+
+	response = { code: 0, stdout: "[]" };
+	assert.equal((await discover("no matches")).content[0].text, "No results found.");
+	response = { code: 1 };
+	await assert.rejects(discover("provider failure"), /could not get a response from its providers/);
+	response = { code: 0, killed: true };
+	await assert.rejects(discover("provider timeout"), /timed out/);
+	attempts.length = 0;
+	console.log("PASS search distinguishes empty results, failures, and timeouts");
+
+	const stop = new AbortController();
+	stop.abort();
+	await assert.rejects(discover("stopped search", stop.signal), { name: "AbortError" });
+	writeFileSync(searchAccess, JSON.stringify({ collection: "general", web: false }));
+	await assert.rejects(discover("policy"), /switched off/);
+	assert.deepEqual(attempts, []);
+	console.log("PASS stopped or disabled searches do not contact providers");
 }
 rmSync(temp, { recursive: true, force: true });
 

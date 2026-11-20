@@ -3,6 +3,7 @@
  * interface can be checked without clicking through it by hand.
  *
  *   INHOUSE_SMOKE=1      wait until ready, send one prompt through the message box
+ *   INHOUSE_SMOKE=answer-now  verify the Answer now button in a running reply
  *   INHOUSE_SMOKE=setup  capture the first-run screen only (never starts a download)
  *   INHOUSE_SMOKE_OUT    directory for screenshots (default: ./build/smoke)
  *   INHOUSE_SMOKE_PROMPT the prompt to send
@@ -50,6 +51,32 @@ export async function runUiSmoke(window: BrowserWindow, supervisor: Supervisor):
 			return supervisor.status.phase === "ready";
 		});
 		await waitFor("the home screen", () => page<boolean>(`!!document.querySelector("[data-testid=message-input]:not(:disabled)")`));
+		if (process.env.INHOUSE_SMOKE === "answer-now") {
+			await page(`(() => {
+				const box = document.querySelector("[data-testid=message-input]");
+				Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(box, "Reply with the word ORCHID only.");
+				box.dispatchEvent(new Event("input", { bubbles: true }));
+			})()`);
+			await waitFor("Send", () => page<boolean>(`!!document.querySelector("[data-testid=send]:not(:disabled)")`));
+			await page(`document.querySelector("[data-testid=send]").click()`);
+			await waitFor("Answer now", () => page<boolean>(`!!document.querySelector("[data-testid=answer-now]")`));
+			const above = await page<boolean>(`(() => {
+				const button = document.querySelector("[data-testid=answer-now]");
+				const input = document.querySelector("[data-testid=message-input]");
+				if (!button || button.getBoundingClientRect().bottom > input.getBoundingClientRect().top) return false;
+				button.click();
+				return true;
+			})()`);
+			if (!above) throw new Error("Answer now must be above the input box");
+			await waitFor("the forced answer", () => page<boolean>(`
+				!!document.querySelector("[data-testid=send]") &&
+				(document.querySelector("[data-testid=assistant-message] .markdown")?.textContent ?? "").includes("ORCHID")
+			`));
+			const userMessages = await page<number>(`document.querySelectorAll("[data-testid=user-message]").length`);
+			if (userMessages !== 1) throw new Error("Answer now added an extra visible user message");
+			console.log("[smoke] Answer now appeared above the input box and completed the reply");
+			return;
+		}
 		await capture(window, "welcome");
 
 		// The settings button opens a panel with the appearance switch, and closes it again.

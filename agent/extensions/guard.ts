@@ -97,11 +97,14 @@ export default function (pi: ExtensionAPI) {
 			seen = new Map();
 		}
 		const access = loadAccess();
-		const active = toolsFor(access.collection, access.web);
+		const active = access.answerNow ? [] : toolsFor(access.collection, access.web);
 		pi.setActiveTools(active.map((tool) => tool.name));
 		const descriptions = active.map((tool) => `- ${tool.name}: ${access.full ? tool.fullDescription ?? tool.description : tool.description}`);
 		if (!access.web) descriptions.push(SEARCH_OFF_LINE);
 		let systemPrompt = event.systemPrompt.replace("{{tools}}", descriptions.join("\n"));
+		if (access.answerNow) {
+			systemPrompt += "\n\nThe user clicked Answer now and canceled the remaining steps. Give the final answer directly using the conversation and completed tool results. State what remains uncertain. All tools are unavailable for this reply.";
+		}
 		let message: { customType: string; content: string; display: false } | undefined;
 
 		// The prompt says only the shared folder can be reached; with full access that is no longer so.
@@ -127,6 +130,8 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
+		const access = loadAccess();
+		if (access.answerNow) return { block: true, reason: "Answer directly from the conversation. Tools are disabled for this reply." };
 		calls++;
 		const signature = `${event.toolName} ${JSON.stringify(event.input)}`;
 		const repeats = (seen.get(signature) ?? 0) + 1;
@@ -135,7 +140,7 @@ export default function (pi: ExtensionAPI) {
 		let refusal: Refusal | undefined;
 		if (calls > MAX_CALLS) refusal = { block: true, reason: "This request has used too many steps." };
 		else if (repeats > MAX_IDENTICAL_CALLS) refusal = { block: true, reason: "You already tried exactly this. Repeating it will not help." };
-		else refusal = await check(event, ctx);
+		else refusal = await check(event, ctx, access);
 		if (!refusal) return undefined;
 
 		refusals++;
@@ -149,11 +154,10 @@ export default function (pi: ExtensionAPI) {
 		return refusal;
 	});
 
-	async function check(event: ToolCallEvent, ctx: ExtensionContext): Promise<Refusal | undefined> {
+	async function check(event: ToolCallEvent, ctx: ExtensionContext, access: ReturnType<typeof loadAccess>): Promise<Refusal | undefined> {
 		const tool = TOOL_CATALOG.find((entry) => entry.name === event.toolName);
 		if (!tool) return { block: true, reason: `The ${event.toolName} tool is not available.` };
 
-		const access = loadAccess();
 		if (access.collection !== "general" && !tool.collections.includes(access.collection)) {
 			return { block: true, reason: `The ${tool.name} tool is not offered for this request.` };
 		}
