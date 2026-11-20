@@ -26,6 +26,7 @@ export type Item =
 export interface ChatState {
 	items: Item[];
 	busy: boolean;
+	answeringNow?: boolean;
 	dialog?: DialogRequest;
 	/** Short description of background work, e.g. compaction. */
 	activity?: string;
@@ -116,7 +117,16 @@ function reduceAgentEvent(state: ChatState, event: AgentEvent, at: number): Chat
 		case "agent_start":
 			return { ...state, busy: true };
 		case "agent_settled":
-			return { ...state, busy: false, activity: undefined, dialog: undefined };
+			return { ...state, busy: false, answeringNow: undefined, activity: undefined, dialog: undefined };
+		case "desk_answer_now":
+			return { ...state, answeringNow: true, activity: "Answering with thinking off…", dialog: undefined };
+		case "desk_answer_now_failed":
+			return {
+				...state,
+				answeringNow: undefined,
+				activity: undefined,
+				items: [...state.items, { kind: "notice", id: nextId(), tone: "error", text: "Could not switch to Answer now." }],
+			};
 		case "desk_cancelled":
 			return { ...state, items: [...state.items, { kind: "notice", id: nextId(), tone: "info", text: "Stopped." }] };
 
@@ -165,11 +175,11 @@ function reduceAgentEvent(state: ChatState, event: AgentEvent, at: number): Chat
 			let items = updateLastAssistant(state.items, (item) => ({ ...endThought(item, at), done: true, time: message.timestamp ?? at }));
 			if (message.stopReason === "error") {
 				items = [...items, { kind: "notice", id: nextId(), tone: "error", text: friendlyError(message.errorMessage) }];
-			} else if (message.stopReason === "aborted") {
+			} else if (message.stopReason === "aborted" && !state.answeringNow) {
 				items = [...items, { kind: "notice", id: nextId(), tone: "info", text: "Stopped." }];
 			}
 			// A reply that ran out of room is continued by the app; see "desk_cut_short".
-			const activity = message.stopReason === "length" ? "Ran out of room. Tidying up and continuing…" : state.activity;
+			const activity = message.stopReason === "length" && !state.answeringNow ? "Ran out of room. Tidying up and continuing…" : state.activity;
 			return { ...state, items, activity, context: usedTokens(message) ?? state.context };
 		}
 
@@ -231,6 +241,7 @@ function reduceAgentEvent(state: ChatState, event: AgentEvent, at: number): Chat
 			return {
 				...state,
 				busy: false,
+				answeringNow: undefined,
 				dialog: undefined,
 				activity: undefined,
 				items: [...state.items, { kind: "notice", id: nextId(), tone: "error", text: "The assistant stopped unexpectedly. Send your message again to retry." }],
@@ -333,6 +344,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
 			return {
 				...state,
 				busy: false,
+				answeringNow: undefined,
 				items: [...state.items, { kind: "notice", id: nextId(), tone: "error", text: action.text }],
 			};
 		case "dialog-answered":

@@ -16,7 +16,7 @@ interface AppTool {
 export const TOOL_CATALOG: readonly AppTool[] = [
 	{
 		name: "read", collections: ["documents", "research", "files"], access: "file-or-web", extension: "enhanced-read.ts",
-		description: "Open a file, folder, PDF/Office document, or web address. Use query to find a heading or phrase, and offset to continue. Cite the source and line numbers when needed.",
+		description: "Open a file, folder, PDF/Office document, or web address. Use all: true when the task needs the entire text, query to find a heading or phrase, or offset to continue. Cite the source and line numbers when needed.",
 	},
 	{
 		name: "grep", collections: ["files"], access: "file", pathResolver: "builtin", extension: "grep.ts",

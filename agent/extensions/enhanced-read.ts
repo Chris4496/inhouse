@@ -14,8 +14,8 @@
  *   images are converted to Markdown with markitdown plus OCR (tesseract)
  *   instead of being omitted
  * - other images go to the built-in read, which resizes and attaches them
- * - text is read here: at most 200 lines or 8 KB at a time, each line
- *   prefixed with its number (`42│`), so the model can page with offset
+ * - text is read here with line numbers (`42│`): at most 200 lines or 8 KB
+ *   by default, with offset to page or all: true to read the entire text
  *
  * HTML main content is extracted to Markdown with Defuddle before the line
  * window is applied. Other text and JSON responses are kept as-is.
@@ -75,7 +75,7 @@ export interface EnhancedReadOptions {
 }
 
 type MarkitdownCommand = (signal?: AbortSignal, onInstall?: () => void) => Promise<string>;
-type ReadInput = ReadToolInput & { query?: string };
+type ReadInput = ReadToolInput & { query?: string; all?: boolean };
 
 const IMAGE_EXTENSIONS: Record<string, string> = {
 	"image/bmp": ".bmp",
@@ -415,11 +415,10 @@ function truncateStartToBytes(value: string, maxBytes: number): string {
 }
 
 /**
- * One window of a text file: at most READ_MAX_LINES lines or READ_MAX_BYTES,
- * each line prefixed with its number, and a closing note that says where the
- * window ends and how to continue.
+ * Formats numbered text. By default, returns one window with a continuation
+ * notice when more lines are available. An explicit full read returns all lines.
  */
-function readTextWindow(text: string, { offset, limit, query: rawQuery }: ReadInput, source?: string): AgentToolResult<ReadToolDetails | undefined> {
+function readTextWindow(text: string, { offset, limit, query: rawQuery, all }: ReadInput, source?: string): AgentToolResult<ReadToolDetails | undefined> {
 	const allLines = text.split("\n");
 	const totalFileLines = allLines.length;
 	if (offset !== undefined && (!Number.isInteger(offset) || offset < 1)) {
@@ -466,6 +465,12 @@ function readTextWindow(text: string, { offset, limit, query: rawQuery }: ReadIn
 	}
 
 	const numberedContent = selectedLines.map((line, index) => `${startLineDisplay + index}│${line}`).join("\n");
+	if (all) {
+		return {
+			content: [{ type: "text", text: `${origin}${origin ? "\n" : ""}${numberedContent}\n\n[Showing lines 1-${totalFileLines} of ${totalFileLines}.]` }],
+			details: undefined,
+		};
+	}
 	let truncation = truncateHead(numberedContent, { maxLines: READ_MAX_LINES, maxBytes: READ_MAX_BYTES });
 	let displayedContent = truncation.content;
 	if (truncation.firstLineExceedsLimit) {
@@ -754,7 +759,7 @@ export function createEnhancedReadExtension(options: EnhancedReadOptions = {}) {
 		pi.registerTool({
 			...builtinRead,
 			executionMode: "sequential",
-			description: `Read a file, directory, or http(s) URL. Supports text files, images (jpg, png, gif, webp, bmp), and common documents (${DOCUMENT_TYPES_LABEL}). Office documents and web pages are converted to text for reading. Use query to find a heading or keyword in the text, or offset and limit to read a particular range. Text output is capped at ${READ_MAX_LINES} lines or 8KB and prefixed with 1-based line numbers.`,
+			description: `Read a file, directory, or http(s) URL. Supports text files, images (jpg, png, gif, webp, bmp), and common documents (${DOCUMENT_TYPES_LABEL}). Office documents and web pages are converted to text for reading. Text is prefixed with 1-based line numbers and capped at ${READ_MAX_LINES} lines or 8KB by default. Set all: true to read the entire text in one call, query to find a heading or keyword, or offset and limit to read a particular range.`,
 			promptSnippet: "Read files, directories, documents, or http(s) URLs",
 			promptGuidelines: [
 				"Use read on a directory to list its contents.",
@@ -776,6 +781,7 @@ export function createEnhancedReadExtension(options: EnhancedReadOptions = {}) {
 					}),
 				),
 				query: Type.Optional(Type.String({ minLength: 1, maxLength: 160, description: "Heading, keyword or phrase to find, ignoring case. Returns a short passage from the first matching line; start at offset to find a later match." })),
+				all: Type.Optional(Type.Boolean({ description: "Return the entire text in one call. Omit offset, limit, and query when true. Defaults to false." })),
 			}),
 			prepareArguments(args) {
 				if (!args || typeof args !== "object") return args as ReadInput;
@@ -788,6 +794,9 @@ export function createEnhancedReadExtension(options: EnhancedReadOptions = {}) {
 			},
 			async execute(toolCallId, params, signal, onUpdate, ctx) {
 				if (signal?.aborted) throw new Error("Operation aborted");
+				if (params.all && (params.offset !== undefined || params.limit !== undefined || params.query !== undefined)) {
+					throw new Error("To read the entire text with all: true, omit offset, limit, and query.");
+				}
 				const path = normalizeToolPath(params.path);
 				const url = parseHttpUrl(path);
 				if (url) {

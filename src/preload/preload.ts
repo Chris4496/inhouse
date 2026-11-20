@@ -26,6 +26,7 @@ const api: DeskApi = {
 	deleteChat: (key) => ipcRenderer.invoke("desk:delete-chat", key),
 	prompt: (chatId, text, files, collection) => ipcRenderer.invoke("desk:prompt", chatId, text, files, collection),
 	stop: (chatId) => ipcRenderer.invoke("desk:stop", chatId),
+	answerNow: (chatId) => ipcRenderer.invoke("desk:answer-now", chatId),
 	answerDialog: (chatId, id, response) => ipcRenderer.invoke("desk:answer-dialog", chatId, id, response),
 	pickFiles: () => ipcRenderer.invoke("desk:pick-files"),
 	pathForFile: (file) => {

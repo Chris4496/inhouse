@@ -165,6 +165,25 @@ const prompt = endPrompt(
 const actual = { prompt: clean(prompt), tools: { read: describe(tools.read), grep: describe(tools.grep) }, results: {} };
 for (const [name, run] of Object.entries(cases)) actual.results[name] = await run();
 if (!update) {
+	for (const path of ["long.txt", "wide.txt"]) {
+		const lines = readFileSync(join(workspace, path), "utf8").split("\n");
+		const expectedText = lines.map((line, index) => `${index + 1}│${line}`).join("\n");
+		const result = await call("read", { path, all: true });
+		assert.equal(result.content?.[0]?.text, `Source: ${path}\n\n${expectedText}\n\n[Showing lines 1-${lines.length} of ${lines.length}.]`);
+		assert.equal(result.details, undefined);
+	}
+	assert.deepEqual(await call("read", { path: "long.txt", all: false }), actual.results["read: a long file is cut at 200 lines"]);
+	for (const range of [{ offset: 2 }, { limit: 2 }, { query: "line" }]) {
+		const result = await call("read", { path: "long.txt", all: true, ...range });
+		assert.match(result.error, /omit offset, limit, and query/);
+	}
+	console.log("PASS read returns all text only when requested and rejects conflicting range options");
+
+	const fullSheet = await call("read", { path: "sales.xlsx", all: true });
+	assert.match(fullSheet.content?.[0]?.text, /\[Showing lines 1-303 of 303\.\]$/);
+	assert.equal(fullSheet.details, undefined);
+	console.log("PASS read returns the full converted spreadsheet when requested");
+
 	const listing = await call("read", { path: "large-folder", limit: 200 });
 	assert.equal(listing.content?.[0]?.text.match(/^entry-/gm)?.length, 100, "read caps directory listings at 100 entries");
 

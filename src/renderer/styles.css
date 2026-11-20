@@ -4,24 +4,11 @@
  * rendered Markdown (which arrives as HTML and cannot carry classes).
  */
 @import "tailwindcss" source(none);
+@import "./theme.css";
 @source "./";
 
 :root {
 	color-scheme: light dark;
-	--bg: #faf9f6;
-	--sidebar: #f3f1ec;
-	--surface: #ffffff;
-	--hover: #e9e6df;
-	--sunken: #f0eee9;
-	--text: #1f1e1c;
-	--muted: #77736b;
-	--border: #dedad2;
-	--accent: #1f6f5c;
-	--strong: #1f1e1c;
-	--strong-text: #faf9f6;
-	--bubble: #edeae3;
-	--danger: #b3261e;
-	--shadow: 0 1px 2px rgb(0 0 0 / 5%), 0 8px 24px rgb(0 0 0 / 6%);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -41,25 +28,6 @@
 		--danger: #f2857d;
 		--shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 8px 24px rgb(0 0 0 / 25%);
 	}
-}
-
-/* Exposes the tokens as utilities: bg-surface, text-muted, border-line, shadow-card, … */
-@theme inline {
-	--color-bg: var(--bg);
-	--color-sidebar: var(--sidebar);
-	--color-surface: var(--surface);
-	--color-hover: var(--hover);
-	--color-sunken: var(--sunken);
-	--color-fg: var(--text);
-	--color-muted: var(--muted);
-	--color-line: var(--border);
-	--color-accent: var(--accent);
-	--color-strong: var(--strong);
-	--color-strong-fg: var(--strong-text);
-	--color-bubble: var(--bubble);
-	--color-danger: var(--danger);
-	--shadow-card: var(--shadow);
-	--font-serif: ui-serif, "New York", "Iowan Old Style", Georgia, serif;
 }
 
 /* Registered as a colour so that it can be transitioned (see the scrollbar rules). */

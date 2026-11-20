@@ -41,6 +41,8 @@ interface Run {
 	settle?: () => void;
 }
 const runs = new Map<string, Run>();
+let answerNowAfterRead: string | undefined;
+let answerNowRequests = 0;
 
 /** Counts of the events that matter when the model runs out of room. */
 const overflow = { cuts: 0, gaveUp: 0, compactions: 0 };
@@ -48,6 +50,7 @@ const overflow = { cuts: 0, gaveUp: 0, compactions: 0 };
 function onAgentEvent(chatId: string, event: AgentEvent): void {
 	if (event.type === "message_end" && (event.message as { stopReason?: string }).stopReason === "length") overflow.cuts++;
 	if (event.type === "desk_cut_short") overflow.gaveUp++;
+	if (event.type === "desk_answer_now") answerNowRequests++;
 	if (event.type === "compaction_end") overflow.compactions++;
 	if (process.env.TRACE && event.type !== "message_update" && event.type !== "tool_execution_update") console.log(`  TRACE ${chatId} ${event.type}`);
 	const run = runs.get(chatId);
@@ -64,6 +67,11 @@ function onAgentEvent(chatId: string, event: AgentEvent): void {
 			tool.isError = event.isError as boolean;
 			tool.result = result?.content?.[0]?.text?.slice(0, 160);
 			tool.resultCount = result?.details?.resultCount;
+		}
+		if (chatId === answerNowAfterRead && tool?.name === "read" && !tool.isError) {
+			answerNowAfterRead = undefined;
+			supervisor.answerNow(chatId);
+			supervisor.answerNow(chatId);
 		}
 	} else if (event.type === "extension_ui_request" && event.method === "confirm") {
 		supervisor.answerDialog(chatId, event.id as string, { confirmed: true });
@@ -124,6 +132,17 @@ function expect(condition: boolean, description: string): void {
 async function main(): Promise<void> {
 	await supervisor.start();
 	if (supervisor.status.phase !== "ready") throw new Error(`Not ready: ${JSON.stringify(supervisor.status)}`);
+
+	if (process.env.INHOUSE_SMOKE_ONLY === "answer-now") {
+		answerNowAfterRead = foreground();
+		const answer = await ask("Use read on meeting-notes.txt first. Then read roster.txt. Who owns the launch checklist? Answer in one sentence.");
+		expect(answerNowRequests === 1, "Answer now is accepted once");
+		expect(answer.tools.length === 1 && answer.tools[0]?.name === "read", "Answer now stops further tool calls");
+		expect(/Priya/.test(answer.reply), "Answer now uses the completed read and produces a visible answer");
+		const normal = await ask("Use read on roster.txt and tell me who is on call.");
+		expect(normal.tools.some((tool) => tool.name === "read" && !tool.isError) && /Tomasz/.test(normal.reply), "the next prompt can use tools normally");
+		return;
+	}
 
 	if (process.env.INHOUSE_SMOKE_ONLY === "context") {
 		// Run with INHOUSE_CONTEXT=16384. Ask for one file per turn so a single

@@ -40,11 +40,12 @@ export function messageText(content: unknown): string {
  * it. Hidden when a saved chat is shown.
  */
 const CONTINUE_PREFIX = "Continue from where you stopped. Do not repeat what you already wrote. The request was:\n";
+export const ANSWER_NOW_PROMPT = "Answer my last question now using the information you already have. Skip any remaining steps, including requests to open more sources. Give the answer in plain language.";
 
 export function continuePrompt(request: string): string {
 	return CONTINUE_PREFIX + request;
 }
 
 export function isContinuePrompt(text: string): boolean {
-	return text.startsWith(CONTINUE_PREFIX);
+	return text === ANSWER_NOW_PROMPT || text.startsWith(CONTINUE_PREFIX);
 }

@@ -3,7 +3,7 @@
 	"tools": {
 		"read": {
 			"name": "read",
-			"description": "Read a file, directory, or http(s) URL. Supports text files, images (jpg, png, gif, webp, bmp), and common documents (pdf, doc, docx, ppt, pptx, xls, xlsx, xlsm, odt, ods, odp, rtf, epub, msg, ipynb). Office documents and web pages are converted to text for reading. Use query to find a heading or keyword in the text, or offset and limit to read a particular range. Text output is capped at 200 lines or 8KB and prefixed with 1-based line numbers.",
+			"description": "Read a file, directory, or http(s) URL. Supports text files, images (jpg, png, gif, webp, bmp), and common documents (pdf, doc, docx, ppt, pptx, xls, xlsx, xlsm, odt, ods, odp, rtf, epub, msg, ipynb). Office documents and web pages are converted to text for reading. Text is prefixed with 1-based line numbers and capped at 200 lines or 8KB by default. Set all: true to read the entire text in one call, query to find a heading or keyword, or offset and limit to read a particular range.",
 			"promptSnippet": "Read files, directories, documents, or http(s) URLs",
 			"promptGuidelines": [
 				"Use read on a directory to list its contents.",
@@ -35,6 +35,10 @@
 						"minLength": 1,
 						"maxLength": 160,
 						"description": "Heading, keyword or phrase to find, ignoring case. Returns a short passage from the first matching line; start at offset to find a later match."
+					},
+					"all": {
+						"type": "boolean",
+						"description": "Return the entire text in one call. Omit offset, limit, and query when true. Defaults to false."
 					}
 				}
 			}

@@ -137,6 +137,7 @@ function registerIpc(desk: Supervisor): void {
 		return desk.prompt(chatId, text, paths, isToolCollection(collection) ? collection : "general");
 	});
 	ipcMain.handle("desk:stop", (_event, chatId: unknown) => desk.stopReply(String(chatId)));
+	ipcMain.handle("desk:answer-now", (_event, chatId: unknown) => desk.answerNow(String(chatId)));
 	ipcMain.handle("desk:answer-dialog", (_event, chatId: unknown, id: string, response: DialogResponse) =>
 		desk.answerDialog(String(chatId), id, response),
 	);

@@ -3,7 +3,7 @@ import { homedir, totalmem } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import systemPrompt from "../../agent/SYSTEM.md";
 import type { ToolCollection } from "../../agent/extensions/tool-catalog.ts";
-import { continuePrompt, messageText, withAttachments } from "../shared/attachments.ts";
+import { ANSWER_NOW_PROMPT, continuePrompt, messageText, withAttachments } from "../shared/attachments.ts";
 import type { AgentEvent, CatalogModel, ChatList, ChatSummary, DialogResponse, ModelChoice, Settings, Status, Theme } from "../shared/types.ts";
 import { type Agent, startAgent } from "./agent.ts";
 import { writeFileAtomic } from "./files.ts";
@@ -48,6 +48,7 @@ interface LiveChat {
 	busy: boolean;
 	/** Stop was requested for the current reply. */
 	stopping: boolean;
+	answerNow?: "requested" | "interrupting" | "answering";
 	/** The agent has begun working on that message. */
 	replying: boolean;
 	/** The latest reply stopped because the model ran out of room. */
@@ -393,6 +394,7 @@ export class Supervisor {
 		chat.reply = "";
 		chat.busy = true;
 		chat.stopping = false;
+		chat.answerNow = undefined;
 		chat.cutShort = false;
 		chat.continuations = 0;
 		chat.request = text;
@@ -411,6 +413,7 @@ export class Supervisor {
 				chat.attached = attached;
 			}
 			chat.collection = collection;
+			if (chat.answerNow === "requested") chat.answerNow = "answering";
 			this.writeAccess(chat);
 			await chat.agent.prompt(withAttachments(text, files));
 			// Stop pressed while pi was still taking the message: its abort found no
@@ -418,6 +421,10 @@ export class Supervisor {
 			if (chat.stopping && chat.busy) await chat.agent.abort();
 		} catch (error) {
 			chat.busy = false;
+			if (chat.answerNow && this.live.has(chat.id)) {
+				chat.answerNow = undefined;
+				this.writeAccess(chat);
+			}
 			this.emitChats();
 			throw error;
 		}
@@ -427,12 +434,21 @@ export class Supervisor {
 		const chat = this.live.get(chatId);
 		if (!chat?.busy) return;
 		chat.stopping = true;
+		if (chat.answerNow === "interrupting") return;
 		// An assistant that failed to start has no reply to stop; sending reports that failure.
 		const started = await chat.ready.then(
 			() => true,
 			() => false,
 		);
 		if (started && chat.busy && this.live.has(chatId)) await chat.agent.abort();
+	}
+
+	answerNow(chatId: string): void {
+		const chat = this.live.get(chatId);
+		if (!chat?.busy || chat.stopping || chat.answerNow) return;
+		chat.answerNow = "requested";
+		this.options.onAgentEvent(chat.id, { type: "desk_answer_now" });
+		if (chat.replying) void this.interruptToAnswer(chat);
 	}
 
 	answerDialog(chatId: string, id: string, response: DialogResponse): void {
@@ -601,7 +617,10 @@ export class Supervisor {
 			logFile,
 			onEvent: (event) => {
 				if (!this.live.has(id)) return;
-				if (event.type === "agent_start") chat.replying = true;
+				if (event.type === "agent_start") {
+					chat.replying = true;
+					if (chat.answerNow === "requested" && !chat.stopping) void this.interruptToAnswer(chat);
+				}
 				if (event.type === "message_end") {
 					const message = event.message as { role?: string; stopReason?: string; content?: unknown };
 					if (message.role === "assistant") {
@@ -611,7 +630,9 @@ export class Supervisor {
 				}
 				// Only a settle that follows a start ends the reply.
 				if (event.type === "agent_settled" && chat.replying) {
-					if (!chat.stopping && chat.cutShort && chat.continuations < MAX_CONTINUATIONS) {
+					chat.replying = false;
+					if (chat.answerNow === "interrupting") return;
+					if (!chat.stopping && !chat.answerNow && chat.cutShort && chat.continuations < MAX_CONTINUATIONS) {
 						// The model ran out of room mid-reply. pi has tidied the
 						// conversation by now, so carry on without bothering the user.
 						chat.cutShort = false;
@@ -619,7 +640,8 @@ export class Supervisor {
 						void this.continueReply(chat);
 						return;
 					}
-					const notice = chat.cutShort ? { type: chat.stopping ? "desk_cancelled" : "desk_cut_short" } : undefined;
+					const notice = chat.stopping && (chat.answerNow || chat.cutShort) ? { type: "desk_cancelled" }
+						: chat.cutShort ? { type: "desk_cut_short" } : undefined;
 					this.settled(chat, event, notice);
 					return;
 				}
@@ -682,10 +704,39 @@ export class Supervisor {
 		}
 	}
 
+	private async interruptToAnswer(chat: LiveChat): Promise<void> {
+		chat.answerNow = "interrupting";
+		try {
+			await chat.agent.abort();
+			if (!this.live.has(chat.id)) return;
+			if (chat.stopping) {
+				this.settled(chat, { type: "agent_settled" }, { type: "desk_cancelled" });
+				return;
+			}
+			chat.cutShort = false;
+			chat.answerNow = "answering";
+			this.writeAccess(chat);
+			await chat.agent.prompt(ANSWER_NOW_PROMPT);
+			if (chat.stopping && chat.busy) await chat.agent.abort();
+		} catch {
+			if (!this.live.has(chat.id)) return;
+			const notice = { type: chat.stopping ? "desk_cancelled" : "desk_answer_now_failed" };
+			if (chat.replying && chat.answerNow === "interrupting") {
+				chat.answerNow = undefined;
+				this.options.onAgentEvent(chat.id, { type: "desk_answer_now_failed" });
+			} else {
+				this.settled(chat, { type: "agent_settled" }, notice);
+			}
+		}
+	}
+
 	/** A reply finished: release the model and flag the chat if nobody was watching. */
 	private settled(chat: LiveChat, event: AgentEvent, notice?: AgentEvent): void {
 		chat.replying = false;
 		chat.busy = false;
+		const wasAnswering = chat.answerNow === "answering";
+		chat.answerNow = undefined;
+		if (wasAnswering) this.writeAccess(chat);
 		if (chat.path && chat.id !== this.foreground && existsSync(chat.path)) this.unread.add(chat.path);
 		this.emitChats();
 		if (notice) this.options.onAgentEvent(chat.id, notice);
@@ -757,7 +808,7 @@ export class Supervisor {
 	}
 
 	private writeAccess(chat: LiveChat): void {
-		const access = { roots: [chat.cwd], files: [...chat.attached], web: this.settings.web, full: this.settings.fullAccess, collection: chat.collection };
+		const access = { roots: [chat.cwd], files: [...chat.attached], web: this.settings.web, full: this.settings.fullAccess, collection: chat.collection, answerNow: chat.answerNow === "answering" };
 		writeFileAtomic(chat.accessFile, JSON.stringify(access, undefined, "\t"), { mode: 0o600 });
 	}
 
