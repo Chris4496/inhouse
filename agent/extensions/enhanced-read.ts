@@ -66,6 +66,8 @@ const MARKITDOWN_INSTALL = "pip install 'markitdown[pdf,docx,pptx,xlsx,xls,outlo
 export interface EnhancedReadOptions {
 	/** Absolute path to a markitdown executable. */
 	markitdownBin?: string;
+	/** Absolute path to a Python executable that runs `python -B -m markitdown`. */
+	markitdownPython?: string;
 	/** Directory containing `requirements.txt` and optional `.venv`. */
 	bundleDir?: string;
 	/** Create `.venv` and pip-install requirements.txt when the CLI is missing. */
@@ -74,7 +76,11 @@ export interface EnhancedReadOptions {
 	fetch?: typeof safeFetch;
 }
 
-type MarkitdownCommand = (signal?: AbortSignal, onInstall?: () => void) => Promise<string>;
+interface MarkitdownInvocation {
+	command: string;
+	prefixArgs: string[];
+}
+type MarkitdownCommand = (signal?: AbortSignal, onInstall?: () => void) => Promise<MarkitdownInvocation>;
 type ReadInput = ReadToolInput & { query?: string; all?: boolean };
 
 const IMAGE_EXTENSIONS: Record<string, string> = {
@@ -252,7 +258,8 @@ async function runProcess(
 
 	return new Promise((resolvePromise) => {
 		let settled = false;
-		const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+		const useShell = process.platform === "win32" && /\.(cmd|bat)$/i.test(command);
+		const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], ...(useShell && { shell: true }) });
 		const stdoutChunks: Buffer[] = [];
 		const stderrChunks: Buffer[] = [];
 		let spawnError: NodeJS.ErrnoException | undefined;
@@ -273,6 +280,10 @@ async function runProcess(
 		};
 
 		const onAbort = () => {
+			if (process.platform === "win32") {
+				child.kill();
+				return;
+			}
 			child.kill("SIGTERM");
 			killTimer = setTimeout(() => child.kill("SIGKILL"), 1000);
 			killTimer.unref();
@@ -366,16 +377,17 @@ async function resolveMarkitdownCommand(
 	options: EnhancedReadOptions,
 	signal?: AbortSignal,
 	onInstall?: () => void,
-): Promise<string> {
-	if (options.markitdownBin) return options.markitdownBin;
+): Promise<MarkitdownInvocation> {
+	if (options.markitdownBin) return { command: options.markitdownBin, prefixArgs: [] };
+	if (options.markitdownPython) return { command: options.markitdownPython, prefixArgs: ["-B", "-m", "markitdown"] };
 	if (options.bundleDir) {
 		if (options.ensureBundle) {
-			return ensureMarkitdownBundle(options.bundleDir, signal, onInstall);
+			return { command: await ensureMarkitdownBundle(options.bundleDir, signal, onInstall), prefixArgs: [] };
 		}
 		const bundled = bundledMarkitdownPath(options.bundleDir);
-		if (existsSync(bundled)) return bundled;
+		if (existsSync(bundled)) return { command: bundled, prefixArgs: [] };
 	}
-	return "markitdown";
+	return { command: "markitdown", prefixArgs: [] };
 }
 
 async function isConvertibleLocalFile(absolutePath: string): Promise<boolean> {
@@ -419,7 +431,7 @@ function truncateStartToBytes(value: string, maxBytes: number): string {
  * notice when more lines are available. An explicit full read returns all lines.
  */
 function readTextWindow(text: string, { offset, limit, query: rawQuery, all }: ReadInput, source?: string): AgentToolResult<ReadToolDetails | undefined> {
-	const allLines = text.split("\n");
+	const allLines = text.replaceAll("\r\n", "\n").split("\n");
 	const totalFileLines = allLines.length;
 	if (offset !== undefined && (!Number.isInteger(offset) || offset < 1)) {
 		throw new Error("offset must be a positive integer");
@@ -533,13 +545,18 @@ async function readLocalFile(
 }
 
 async function runMarkitdown(
-	command: string,
+	invocation: MarkitdownInvocation,
 	inputPath: string,
 	outputPath: string,
 	signal?: AbortSignal,
 ): Promise<void> {
-	const result = await runProcess(command, [inputPath, "-o", outputPath], signal, MARKITDOWN_TIMEOUT_MS);
-	if (result.spawnError?.code === "ENOENT") throw markitdownMissingError(command);
+	const result = await runProcess(
+		invocation.command,
+		[...invocation.prefixArgs, inputPath, "-o", outputPath],
+		signal,
+		MARKITDOWN_TIMEOUT_MS,
+	);
+	if (result.spawnError?.code === "ENOENT") throw markitdownMissingError(invocation.command);
 	if (result.spawnError) throw result.spawnError;
 	if (result.killed) {
 		throw new Error(
@@ -834,4 +851,5 @@ export function createEnhancedReadExtension(options: EnhancedReadOptions = {}) {
 
 export default createEnhancedReadExtension({
 	markitdownBin: process.env.INHOUSE_MARKITDOWN || undefined,
+	markitdownPython: process.env.INHOUSE_MARKITDOWN_PYTHON || undefined,
 });

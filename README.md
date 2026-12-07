@@ -6,7 +6,17 @@ It reads documents (PDF, Word, Excel, PowerPoint), compares files, searches the 
 
 Inhouse is a shell around pi, an agent harness, with extensions that tune it for small models. pi's source is included in this repository under `vendor/pi`, unmodified, and everything pi needs ships inside the app.
 
-Status: early. macOS on Apple Silicon only.
+Status: early. macOS (Apple Silicon) and Windows (x64).
+
+## Install
+
+Unsigned installers are published to GitHub Releases when a `v*` tag is pushed (`.github/workflows/release.yml`):
+
+- **macOS (Apple Silicon):** Open the `.dmg`, drag **Inhouse** into **Applications**, then clear macOS's download quarantine once in Terminal before opening:
+  ```bash
+  xattr -cr /Applications/Inhouse.app
+  ```
+- **Windows (x64):** Run the `.exe` installer. If Windows SmartScreen appears, click **More info → Run anyway**. Uses `llama.cpp`'s Vulkan backend (NVIDIA, AMD, Intel GPUs, with CPU fallback) and Windows' built-in OCR.
 
 ## How it works
 
@@ -55,7 +65,7 @@ pi compacts a conversation when it nears the context window, between replies and
 
 The assistant can look up a heading or phrase in a document or web page and cite line numbers in the extracted text. While the chat's assistant is running, converted documents are reused until the source file changes. Retrieved web text is reused for up to 15 minutes.
 
-The catalog's smaller models cannot see images, so the read tool turns them into text first. pi's read tool runs a `tesseract` command for that; the app ships its own program under that name (`native/ocr.swift`), which uses the Vision framework built into macOS. It recognises text on the device, detects the language, and turns sideways photos upright before reading. Scanned PDFs without a text layer are not covered: only image files go through it.
+The catalog's smaller models cannot see images, so the read tool turns them into text first. pi's read tool runs a `tesseract` command for that; the app ships its own program under that name (`native/ocr.swift` using macOS Vision on macOS, `native/ocr.cs` using `Windows.Media.Ocr` on Windows). It recognises text on the device without bundling Tesseract or language data. Scanned PDFs without a text layer are not covered: only image files go through it.
 
 ## What the assistant can touch
 
@@ -64,8 +74,8 @@ pi has no permission system, so `agent/extensions/guard.ts` is the boundary:
 - Tools are limited to `read`, `grep`, `find`, `ls`, `write`, `delete`, `search` and `ask`. There is no shell.
 - File tools work only inside the shared folder (default `~/Documents/Inhouse`) and on files the user attached.
 - Replacing an existing file asks the user first.
-- `delete` (`agent/extensions/delete.ts`) moves a file or folder to the Trash through macOS (`native/trash.swift`), and every delete asks the user first. The shared folder itself, the folders that hold it, the home folder and the folders directly in it cannot be deleted, and attached files can only be read.
-- Full access (Settings, off by default, confirmed in a system dialog) lets the file tools leave the shared folder. Still refused: reading or saving hidden files and folders (where tools keep keys, tokens and shell history), `~/Library` (except iCloud Drive and other cloud drives) and `.env` files; and saving anywhere outside the home folder and external drives, or inside an app bundle. There is still no shell.
+- `delete` (`agent/extensions/delete.ts`) moves a file or folder to the Trash / Recycle Bin through the OS (`native/trash.swift` on macOS, `native/trash.cs` on Windows), and every delete asks the user first. The shared folder itself, the folders that hold it, the home folder and the folders directly in it cannot be deleted, and attached files can only be read.
+- Full access (Settings, off by default, confirmed in a system dialog) lets the file tools leave the shared folder. Still refused: reading or saving hidden files and folders (where tools keep keys, tokens and shell history), `~/Library` (except iCloud Drive and other cloud drives), `~/AppData`, and `.env` files; and saving anywhere outside the home folder and external/data drives, or inside an app bundle. There is still no shell.
 - Credentials and app data stay off limits inside the shared folder too, in case it is the home folder: `~/Library`, credential folders such as `~/.ssh`, the hidden files and folders directly in the home folder, and `.env` files (`agent/extensions/protect.ts`). `grep` searches hidden files, so it leaves out matches in any file the guard would refuse to open.
 - Web access is the Search button in the message box. It is on at every launch; switching it off lasts until the app is quit. When `read` opens a web page, it checks the address each connection goes to and refuses local addresses, including through redirects (`agent/extensions/safe-fetch.ts`).
 - Only files the user picked or dropped can be attached. The "Open" button next to a saved file opens documents and images in their app; other types, which could run something when opened, are shown in Finder instead.
@@ -81,7 +91,7 @@ The app icon is `build-resources/icon.png`, with `icon.icns` made from it for th
 
 ## Develop
 
-Requirements: Node 22.19+, `uv`, and the Xcode command line tools (for `swiftc`). No other repository is needed.
+Requirements: Node 22.19+, `uv`, and the platform helper compiler (Xcode Command Line Tools `swiftc` on macOS; .NET Framework 4.x `csc.exe` + Windows 10/11 SDK on Windows). No other repository is needed.
 
 ```bash
 npm install
@@ -91,7 +101,7 @@ npm start          # run the app
 
 `npm run bundle` compiles pi from `vendor/pi` and rebuilds it when a source file there changes. `vendor/pi` is an unmodified copy of upstream pi: change how pi behaves with an extension in `agent/extensions/` instead. `vendor/README.md` says which commit the copy is and how to update it. Rebuild parts with `--only agent,extensions,llama,python,bin`.
 
-Python packages are listed in `requirements.txt` and installed from `requirements.lock`, which pins every package with its hash; the command that regenerates it is at its top. CI (`.github/workflows/ci.yml`) runs the checks and the tests that need no model on every push.
+Python packages are listed in `requirements.txt` and installed from `requirements.lock` (macOS) or `requirements.win.lock` (Windows), which pin every package with its hash; the command that regenerates each file is at its top. CI (`.github/workflows/ci.yml`) runs the checks and the tests that need no model on macOS and Windows on every push.
 
 | Command | What it does |
 | --- | --- |
@@ -114,8 +124,8 @@ User data lives in `~/Library/Application Support/Inhouse`: `models/`, `sessions
 
 ## Not done yet
 
-- **Signing and notarisation.** The build is unsigned, so it runs on the machine that built it but Gatekeeper blocks it elsewhere. `electron-builder.yml` has hardened runtime and entitlements ready; they are untested because that needs an Apple Developer ID.
-- **Auto-update**, Intel Macs, Windows and Linux.
+- **Code signing and notarisation.** Release builds are unsigned (ad-hoc signed on macOS), so macOS users clear quarantine once with `xattr -cr` and Windows users click through SmartScreen. `electron-builder.yml` has hardened runtime and entitlements ready if an Apple Developer ID is added later.
+- **Auto-update**, Intel Macs and Linux.
 - **The small-model harness plan** in `docs/agentic-harness-plan.md` (task state, artifact store). The app only applies the general profile through pi's existing flags.
 
 ## Licences

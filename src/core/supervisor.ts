@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir, totalmem } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import systemPrompt from "../../agent/SYSTEM.md";
 import type { ToolCollection } from "../../agent/extensions/tool-catalog.ts";
 import { ANSWER_NOW_PROMPT, continuePrompt, messageText, withAttachments } from "../shared/attachments.ts";
@@ -498,17 +498,24 @@ export class Supervisor {
 	/** Whether the renderer may ask the OS to open this path. */
 	canOpen(path: string): boolean {
 		// Compared as it is on disk, so neither ".." nor a link can lead out of a folder.
+		const normalize = (value: string) => (process.platform === "win32" ? value.toLowerCase() : value);
+		const within = (candidate: string, root: string) => {
+			const c = normalize(candidate);
+			const r = normalize(root);
+			return c === r || c.startsWith(r.endsWith(sep) ? r : `${r}${sep}`);
+		};
 		const target = realPath(resolve(path));
 		for (const chat of this.live.values()) {
 			const cwd = realPath(chat.cwd);
-			if (target === cwd || target.startsWith(cwd === "/" ? cwd : `${cwd}/`) || chat.attached.has(target)) return true;
+			if (within(target, cwd) || chat.attached.has(target)) return true;
 		}
 		// With full access the assistant can save elsewhere in the home folder; the
-		// guard keeps it out of hidden folders, ~/Library and app bundles, and so does this.
+		// guard keeps it out of hidden folders, ~/Library, ~/AppData and app bundles, and so does this.
 		const home = realPath(homedir());
-		if (this.settings.fullAccess && target.startsWith(`${home}/`)) {
-			const parts = target.slice(home.length + 1).split("/");
-			return parts[0] !== "Library" && !parts.some((part) => part.startsWith(".") || part.toLowerCase().endsWith(".app"));
+		if (this.settings.fullAccess && within(target, home) && normalize(target) !== normalize(home)) {
+			const parts = target.slice(home.endsWith(sep) ? home.length : home.length + 1).split(sep);
+			const top = parts[0]?.toLowerCase();
+			return top !== "library" && top !== "appdata" && !parts.some((part) => part.startsWith(".") || part.toLowerCase().endsWith(".app"));
 		}
 		return false;
 	}

@@ -56,7 +56,7 @@ export function normalizeToolPath(raw: string): string {
 export function resolveToolPath(raw: string, cwd: string): string {
 	let path = normalizeToolPath(raw);
 	if (path === "~") path = homedir();
-	else if (path.startsWith("~/")) path = join(homedir(), path.slice(2));
+	else if (path.startsWith("~/") || path.startsWith("~\\")) path = join(homedir(), path.slice(2));
 	return canonical(asNamedOnDisk(isAbsolute(path) ? resolve(path) : resolve(cwd, path)));
 }
 
@@ -65,7 +65,7 @@ export function resolveBuiltinToolPath(raw: string, cwd: string): string {
 	let path = raw.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ");
 	if (path.startsWith("@")) path = path.slice(1);
 	if (path === "~") path = homedir();
-	else if (path.startsWith("~/")) path = join(homedir(), path.slice(2));
+	else if (path.startsWith("~/") || path.startsWith("~\\")) path = join(homedir(), path.slice(2));
 	else if (path.startsWith("file://")) path = fileURLToPath(path);
 	return canonical(resolve(cwd, path));
 }

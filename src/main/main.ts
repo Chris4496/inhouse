@@ -1,12 +1,13 @@
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join } from "node:path";
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, powerSaveBlocker, shell } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerSaveBlocker, shell } from "electron";
 import { isToolCollection } from "../../agent/extensions/tool-catalog.ts";
 import { Supervisor } from "../core/supervisor.ts";
 import type { DialogResponse, Theme } from "../shared/types.ts";
 
 const SMOKE = Boolean(process.env.INHOUSE_SMOKE);
+const IS_MAC = process.platform === "darwin";
 if (process.env.INHOUSE_DATA_DIR) app.setPath("userData", process.env.INHOUSE_DATA_DIR);
 
 // INHOUSE_THEME=light|dark overrides the system appearance and the saved choice (for screenshots).
@@ -36,7 +37,7 @@ const OPENABLE = new Set(
 /** A path as the assistant may write it, with ~ for the home folder. */
 function expandHome(path: string): string {
 	if (path === "~") return homedir();
-	return path.startsWith("~/") ? join(homedir(), path.slice(2)) : path;
+	return path.startsWith("~/") || path.startsWith("~\\") ? join(homedir(), path.slice(2)) : path;
 }
 
 /** Files the user picked or dropped in this run: the only ones a message may attach. */
@@ -84,8 +85,9 @@ function createWindow(): void {
 		minWidth: 640,
 		minHeight: 480,
 		show: false,
-		titleBarStyle: "hiddenInset",
-		trafficLightPosition: { x: 16, y: 16 },
+		...(IS_MAC
+			? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 16, y: 16 } }
+			: { autoHideMenuBar: true, ...(!app.isPackaged && { icon: join(app.getAppPath(), "build-resources", "icon.png") }) }),
 		backgroundColor: windowBackground(),
 		webPreferences: {
 			preload: join(__dirname, "preload.js"),
@@ -97,9 +99,11 @@ function createWindow(): void {
 		},
 	});
 	window.once("ready-to-show", () => window?.show());
-	// In full screen the window buttons are gone, and the page closes the gap left for them.
-	window.on("enter-full-screen", () => send("desk:fullscreen", true));
-	window.on("leave-full-screen", () => send("desk:fullscreen", false));
+	// On macOS full screen hides the traffic-light buttons, and the page closes the gap left for them.
+	if (IS_MAC) {
+		window.on("enter-full-screen", () => send("desk:fullscreen", true));
+		window.on("leave-full-screen", () => send("desk:fullscreen", false));
+	}
 	// The window only ever shows the bundled page; links open in the browser.
 	window.webContents.setWindowOpenHandler(({ url }) => {
 		if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
@@ -117,7 +121,7 @@ function registerIpc(desk: Supervisor): void {
 		status: desk.status,
 		settings: desk.settings,
 		chats: desk.chats(),
-		fullscreen: window?.isFullScreen() ?? false,
+		fullscreen: !IS_MAC || (window?.isFullScreen() ?? false),
 	}));
 	ipcMain.handle("desk:download-model", () => void desk.downloadModel());
 	ipcMain.handle("desk:cancel-download", () => desk.cancelDownload());
@@ -150,7 +154,7 @@ function registerIpc(desk: Supervisor): void {
 				type: "warning",
 				message: "Give the assistant full access?",
 				detail:
-					"It will be able to read and save files in any folder on this Mac, not only the folder you chose. Passwords, keys, hidden files, app data and system files stay off limits, and it still asks before replacing a file.\n\nWith Search on, what it reads can be used in web searches.",
+					"It will be able to read and save files in any folder on this computer, not only the folder you chose. Passwords, keys, hidden files, app data and system files stay off limits, and it still asks before replacing a file.\n\nWith Search on, what it reads can be used in web searches.",
 				buttons: ["Turn On Full Access", "Cancel"],
 				defaultId: 1,
 				cancelId: 1,
@@ -227,7 +231,8 @@ if (!app.requestSingleInstanceLock()) {
 
 	void app.whenReady().then(() => {
 		// The packaged app gets its icon from the bundle; a run from source would show Electron's.
-		if (!app.isPackaged) app.dock?.setIcon(join(app.getAppPath(), "build-resources", "icon.png"));
+		if (IS_MAC && !app.isPackaged) app.dock?.setIcon(join(app.getAppPath(), "build-resources", "icon.png"));
+		if (!IS_MAC) Menu.setApplicationMenu(null);
 		const resources = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "build");
 		supervisor = new Supervisor({
 			runtimeDir: process.env.INHOUSE_RUNTIME ?? join(resources, "runtime"),

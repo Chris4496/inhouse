@@ -30,10 +30,11 @@ setAccess({ roots: [workspace], files: [], web: true });
 process.env.INHOUSE_ACCESS_FILE = accessFile;
 // A stand-in home folder, for the checks of what full access still protects.
 const home = join(temp, "home");
-for (const folder of [".ssh", "Documents", "Library/Keychains", "Library/Mobile Documents"]) mkdirSync(join(home, folder), { recursive: true });
+for (const folder of [".ssh", "Documents", "Library/Keychains", "Library/Mobile Documents", "AppData/Roaming"]) mkdirSync(join(home, folder), { recursive: true });
 writeFileSync(join(home, ".ssh", "id_ed25519"), "key");
 writeFileSync(join(home, "Documents", "report.txt"), "report");
 process.env.HOME = home;
+process.env.USERPROFILE = home;
 
 const ALL_TOOLS = ["read", "grep", "find", "ls", "write", "delete", "search", "ask"];
 const PROMPT = "You are Inhouse.\n\nTools:\n{{tools}}";
@@ -136,6 +137,7 @@ const tests = {
 		await refused("read", "~/.ssh/id_ed25519");
 		await refused("read", "~/.SSH/id_ed25519");
 		await refused("ls", "~/Library/Keychains");
+		await refused("ls", "~/AppData/Roaming");
 		await refused("read", "~/Documents/.env");
 		await refused("write", "~/.zshrc");
 		await refused("write", "~/Documents/.hidden/file.txt");
@@ -230,6 +232,7 @@ const tests = {
 			await refused("write", "~/.ssh/authorized_keys");
 			await refused("read", "~/Documents/.env");
 			await refused("ls", "~/Library/Keychains");
+			await refused("ls", "~/AppData/Roaming");
 			const guarded = createHarness();
 			assert.equal(await guarded.call("read", { path: "~/Documents/report.txt" }), undefined);
 			assert.equal(await guarded.call("read", { path: join(home, "Library", "Mobile Documents") }), undefined);

@@ -22,11 +22,11 @@ const DeleteParameters = Type.Object(
 );
 
 /**
- * Moves an item to the Trash through macOS (FileManager.trashItem), with the
- * `trash` helper the app ships in its runtime (native/trash.swift), which is
- * first on PATH. Resolves false when there is no such command.
+ * Moves an item to the Trash / Recycle Bin through the bundled `trash` helper
+ * (native/trash.swift on macOS, native/trash.cs on Windows), which is first on
+ * PATH. Resolves false when there is no such command.
  */
-function trashWithMacOS(path: string, signal: AbortSignal | undefined): Promise<boolean> {
+function trashWithHelper(path: string, signal: AbortSignal | undefined): Promise<boolean> {
 	return new Promise((resolve, reject) => {
 		execFile("trash", [path], { signal, timeout: 60_000 }, (error, _stdout, stderr) => {
 			if (!error) return resolve(true);
@@ -57,9 +57,10 @@ function trashName(folder: string, name: string): string {
 	}
 }
 
-/** Moves an item to the Trash: through macOS where the helper is there, else by moving it into the Trash folder. */
+/** Moves an item to the Trash: through the OS helper where present, else by moving it into the Trash folder on Unix. */
 async function moveToTrash(path: string, signal: AbortSignal | undefined): Promise<void> {
-	if (await trashWithMacOS(path, signal)) return;
+	if (await trashWithHelper(path, signal)) return;
+	if (process.platform === "win32") throw new Error("The Recycle Bin helper is not available.");
 	renameSync(path, trashName(trashFolder(path), basename(path)));
 }
 

@@ -22,8 +22,8 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { delimiter, dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const RUNTIME = resolve(process.env.INHOUSE_RUNTIME ?? join(ROOT, "build", "runtime"));
@@ -36,10 +36,19 @@ mkdirSync(join(workspace, "folder", "inner"), { recursive: true });
 mkdirSync(join(workspace, "large-folder"));
 
 // The same surroundings the app gives pi: its own rg and markitdown, no downloads.
-process.env.PATH = [join(RUNTIME, "bin"), "/usr/bin", "/bin"].join(":");
+const isWin = process.platform === "win32";
+const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
+const python = isWin ? join(RUNTIME, "python", "python.exe") : join(RUNTIME, "python", "bin", "python3");
+process.env.PATH = [join(RUNTIME, "bin"), ...(isWin ? [join(systemRoot, "System32"), systemRoot] : ["/usr/bin", "/bin"])].join(delimiter);
 process.env.PI_CODING_AGENT_DIR = join(temp, "agent");
 process.env.PI_OFFLINE = "1";
-process.env.INHOUSE_MARKITDOWN = join(RUNTIME, "python", "bin", "markitdown");
+process.env.PYTHONDONTWRITEBYTECODE = "1";
+if (isWin) {
+	delete process.env.INHOUSE_MARKITDOWN;
+	process.env.INHOUSE_MARKITDOWN_PYTHON = python;
+} else {
+	process.env.INHOUSE_MARKITDOWN = join(RUNTIME, "python", "bin", "markitdown");
+}
 // What the app shares with the assistant: the workspace. grep leaves out what the guard would refuse.
 const accessFile = join(temp, "access.json");
 writeFileSync(accessFile, JSON.stringify({ roots: [workspace], files: [], web: false, full: false }));
@@ -63,10 +72,10 @@ writeFileSync(
 	join(workspace, "pixel.png"),
 	Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==", "base64"),
 );
-const python = join(RUNTIME, "python", "bin", "python3");
 const sheet = spawnSync(
 	python,
 	[
+		"-B",
 		"-c",
 		"import openpyxl,sys\nbook=openpyxl.Workbook()\nsheet=book.active\nsheet.title='Sales'\nsheet.append(['Region','Month','Amount'])\nfor i in range(1,301): sheet.append([['North','South','East','West'][i%4], f'M{i%12+1}', i*10])\nbook.save(sys.argv[1])",
 		join(workspace, "sales.xlsx"),
@@ -80,7 +89,7 @@ const require = createRequire(join(RUNTIME, "agent", "package.json"));
 const { createJiti } = require("jiti");
 const jiti = createJiti(import.meta.url);
 const piDist = join(RUNTIME, "agent", "node_modules", "@earendil-works", "pi-coding-agent", "dist");
-const pi = await import(join(piDist, "index.js"));
+const pi = await import(pathToFileURL(join(piDist, "index.js")).href);
 
 const registered = new Map();
 const fakePi = {
@@ -102,7 +111,13 @@ const tools = {
 const textModel = { id: "text", input: ["text"] };
 const visionModel = { id: "vision", input: ["text", "image"] };
 
-const clean = (value) => JSON.parse(JSON.stringify(value ?? null).replaceAll(temp, "<tmp>"));
+const escapedTemp = JSON.stringify(temp).slice(1, -1);
+const clean = (value) =>
+	JSON.parse(
+		JSON.stringify(value ?? null)
+			.replaceAll(escapedTemp, "<tmp>")
+			.replace(/<tmp>(?:\\\\|\/)[^"'\n]*/g, (match) => match.replaceAll("\\\\", "/")),
+	);
 
 async function call(name, args, model = textModel, tool = tools[name]) {
 	const ctx = { cwd: workspace, model };
@@ -154,7 +169,7 @@ const cases = {
 };
 
 // The system prompt as pi builds it around the app's own, then as the app's extension ends it.
-const { buildSystemPrompt } = await import(join(piDist, "core", "system-prompt.js"));
+const { buildSystemPrompt } = await import(pathToFileURL(join(piDist, "core", "system-prompt.js")).href);
 const promptEndPath = join(RUNTIME, "agent", "extensions", "prompt-end.ts");
 const endPrompt = existsSync(promptEndPath) ? (await jiti.import(promptEndPath)).endPrompt : (prompt) => prompt;
 const prompt = endPrompt(
@@ -188,8 +203,12 @@ if (!update) {
 	assert.equal(listing.content?.[0]?.text.match(/^entry-/gm)?.length, 100, "read caps directory listings at 100 entries");
 
 	const { createEnhancedReadExtension } = await jiti.import(join(RUNTIME, "agent", "extensions", "enhanced-read.ts"));
-	const converter = join(temp, "fake-markitdown");
-	writeFileSync(converter, '#!/bin/sh\nprintf "converted\\n" >> "$1.calls"\n/bin/cp "$1" "$3"\n', { mode: 0o700 });
+	const converter = join(temp, isWin ? "fake-markitdown.cmd" : "fake-markitdown");
+	if (isWin) {
+		writeFileSync(converter, '@echo off\r\necho converted>>"%~1.calls"\r\ncopy /y "%~1" "%~3" >nul\r\n');
+	} else {
+		writeFileSync(converter, '#!/bin/sh\nprintf "converted\\n" >> "$1.calls"\n/bin/cp "$1" "$3"\n', { mode: 0o700 });
+	}
 	write("policy.docx", "# Costs\nNightly limit is 40.\n# Travel\nDaytime limit is 60.\n");
 	let fetches = 0;
 	createEnhancedReadExtension({
@@ -203,7 +222,7 @@ if (!update) {
 	assert.match(await read({ path: "policy.docx", query: "LIMIT", limit: 1 }), /Source: policy\.docx\nHeading \(line 1\): Costs\n\n2│Nightly limit is 40\./);
 	assert.match(await read({ path: "policy.docx", query: "limit", offset: 3 }), /Heading \(line 3\): Travel\n\n4│Daytime limit is 60\./);
 	assert.match(await read({ path: "policy.docx", query: "allowance" }), /No matching line/);
-	const conversions = () => readFileSync(join(workspace, "policy.docx.calls"), "utf8");
+	const conversions = () => readFileSync(join(workspace, "policy.docx.calls"), "utf8").replaceAll("\r\n", "\n");
 	assert.equal(conversions(), "converted\n");
 	write("policy.docx", "# Costs\nNightly limit is 50.\n# Travel\nDaytime limit is 60.\n");
 	assert.match(await read({ path: "policy.docx", query: "Costs" }), /Nightly limit is 50/);

@@ -11,8 +11,11 @@ permissions:
 
 jobs:
   test:
-    # The runtime is built for Apple Silicon only.
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
       # The tests run no window, so Electron's own download is not needed.
@@ -45,7 +48,7 @@ jobs:
           path: |
             .cache
             !.cache/pi-built
-          key: runtime-${{ hashFiles('scripts/bundle-runtime.mjs', 'requirements.lock', 'vendor/pi/package-lock.json') }}
+          key: runtime-${{ runner.os }}-${{ hashFiles('scripts/bundle-runtime.mjs', 'requirements.lock', 'requirements.win.lock', 'vendor/pi/package-lock.json') }}
 
       # The guard and tool tests need pi, Python and the helpers, but not llama.cpp or a model.
       - name: Build the runtime

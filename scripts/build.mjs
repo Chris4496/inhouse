@@ -43,9 +43,10 @@ await Promise.all([
 
 cpSync(join(ROOT, "src", "renderer", "index.html"), join(DIST, "renderer", "index.html"));
 // Tailwind scans src/renderer for class names and writes only the CSS that is used.
+const isWin = process.platform === "win32";
 const tailwind = spawnSync(
-	join(ROOT, "node_modules", ".bin", "tailwindcss"),
+	join(ROOT, "node_modules", ".bin", isWin ? "tailwindcss.cmd" : "tailwindcss"),
 	["-i", join("src", "renderer", "styles.css"), "-o", join("dist", "renderer", "styles.css"), "--minify"],
-	{ cwd: ROOT, stdio: ["ignore", "inherit", "inherit"] },
+	{ cwd: ROOT, shell: isWin, stdio: ["ignore", "inherit", "inherit"] },
 );
 if (tailwind.status !== 0) process.exit(tailwind.status ?? 1);

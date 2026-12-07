@@ -227,7 +227,13 @@ export default function (pi: ExtensionAPI) {
 			const folder = statSync(path).isDirectory();
 			// Folders that hold everything else: the shared folder and the folders it
 			// is in, the home folder and the folders directly in it, and a whole disk.
-			if (roots.some((root) => isInside(root, path)) || path === home || (folder && dirname(path) === home) || dirname(path) === `${sep}Volumes`) {
+			if (
+				roots.some((root) => isInside(root, path)) ||
+				path === home ||
+				(folder && dirname(path) === home) ||
+				dirname(path) === path ||
+				dirname(path) === `${sep}Volumes`
+			) {
 				return { block: true, reason: `"${rawPath}" is a main folder and cannot be deleted. Delete the items inside it one at a time. Do not retry; tell the user.` };
 			}
 			if (!ctx.hasUI) return { block: true, reason: "The user cannot be asked right now, so nothing can be deleted." };

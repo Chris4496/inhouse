@@ -44,10 +44,20 @@ function home(): string {
 export function alwaysProtected(path: string): string | undefined {
 	const target = path.toLowerCase();
 	const within = (...parts: string[]) => isInside(target, join(home(), ...parts).toLowerCase());
-	if (within("Library") && !LIBRARY_DOCUMENTS.some((folder) => within("Library", folder))) return "it holds app data and saved passwords";
 	if (SECRET_HOME_PATHS.some((entry) => within(entry)) || /^\.env(\..+)?$/.test(basename(target))) return "it holds passwords or keys";
+	if (within("Library") && !LIBRARY_DOCUMENTS.some((folder) => within("Library", folder))) return "it holds app data and saved passwords";
+	if (within("AppData") || basename(target) === "ntuser.dat") return "it holds app data and saved passwords";
 	if (isInside(target, home()) && target.slice(home().length + 1).startsWith(".")) return "hidden files and folders hold settings, keys and history";
 	return undefined;
+}
+
+/** Whether a Windows path lives on a non-system drive (e.g. D:\, E:\ external or data drives). */
+function isWindowsDataDrive(targetLower: string): boolean {
+	if (process.platform !== "win32") return false;
+	const drive = /^[a-z]:\\/.exec(targetLower)?.[0]?.slice(0, 2);
+	if (!drive) return false;
+	const systemDrive = (process.env.SystemDrive ?? "C:").toLowerCase();
+	return drive !== systemDrive;
 }
 
 /**
@@ -64,7 +74,7 @@ export function protectedFromFullAccess(path: string, write: boolean): string | 
 	const parts = target.split(sep);
 	if (parts.some((part) => part.startsWith("."))) return "hidden files and folders hold settings, keys and history";
 	if (!write) return undefined;
-	if (!isInside(target, home()) && !isInside(target, "/volumes")) return "it is a system location";
+	if (!isInside(target, home()) && !isInside(target, "/volumes") && !isWindowsDataDrive(target)) return "it is a system location";
 	if (parts.some((part) => part.endsWith(".app"))) return "it is inside an app";
 	return undefined;
 }
@@ -93,7 +103,7 @@ export function refusalFor(
 		// such as an app's folder in ~/Library. Inside it, only what is protected
 		// beyond that folder's own reason counts.
 		const why = alwaysProtected(path);
-		return why && !alwaysProtected(root) ? { protected: why } : undefined;
+		return why && why !== alwaysProtected(root) ? { protected: why } : undefined;
 	}
 	if (!reach.full) return { outside: true };
 	const why = protectedFromFullAccess(path, options.write);

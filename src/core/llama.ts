@@ -62,8 +62,19 @@ export function stopStaleServer(pidFile: string): void {
 	if (!existsSync(pidFile)) return;
 	try {
 		const { pid, binary } = JSON.parse(readFileSync(pidFile, "utf8")) as { pid: number; binary: string };
-		const ps = spawnSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8" });
-		if (ps.status === 0 && ps.stdout.includes(binary)) process.kill(pid, "SIGTERM");
+		if (Number.isInteger(pid) && pid > 0) {
+			if (process.platform === "win32") {
+				const ps = spawnSync(
+					"powershell.exe",
+					["-NoProfile", "-NonInteractive", "-Command", `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').ExecutablePath`],
+					{ encoding: "utf8" },
+				);
+				if (ps.status === 0 && ps.stdout.trim().toLowerCase() === binary.toLowerCase()) process.kill(pid);
+			} else {
+				const ps = spawnSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8" });
+				if (ps.status === 0 && ps.stdout.includes(binary)) process.kill(pid, "SIGTERM");
+			}
+		}
 	} catch {
 		// Stale or unreadable pid file.
 	}
@@ -117,6 +128,11 @@ export async function startLlamaServer(options: LlamaOptions): Promise<LlamaServ
 
 	const stop = async (): Promise<void> => {
 		if (exitCode !== undefined) return;
+		if (process.platform === "win32") {
+			child.kill();
+			await exited;
+			return;
+		}
 		child.kill("SIGTERM");
 		const killTimer = setTimeout(() => child.kill("SIGKILL"), 5_000);
 		await exited;
@@ -150,5 +166,5 @@ export async function startLlamaServer(options: LlamaOptions): Promise<LlamaServ
 }
 
 export function llamaBinary(runtimeDir: string): string {
-	return join(runtimeDir, "llama", "llama-server");
+	return join(runtimeDir, "llama", process.platform === "win32" ? "llama-server.exe" : "llama-server");
 }

@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { TOOL_CATALOG } from "../../agent/extensions/tool-catalog.ts";
 import type { AgentEvent, CatalogModel, DialogResponse } from "../shared/types.ts";
@@ -92,8 +92,10 @@ function writeAgentConfig(agentDir: string, options: AgentOptions): void {
 }
 
 export function startAgent(options: AgentOptions): Agent {
+	const isWin = process.platform === "win32";
 	const agentRoot = join(options.runtimeDir, "agent");
-	const pythonBin = join(options.runtimeDir, "python", "bin");
+	const pythonBin = isWin ? join(options.runtimeDir, "python") : join(options.runtimeDir, "python", "bin");
+	const pythonExe = join(pythonBin, isWin ? "python.exe" : "python3");
 	const agentDir = join(options.dataDir, "agent");
 	const sessionDir = join(options.dataDir, "sessions");
 	mkdirSync(sessionDir, { recursive: true });
@@ -119,18 +121,35 @@ export function startAgent(options: AgentOptions): Agent {
 	];
 
 	// A minimal environment: no provider keys or shell configuration leak in.
+	const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
+	const systemPath = isWin ? [join(systemRoot, "System32"), systemRoot] : ["/usr/bin", "/bin"];
 	const env: Record<string, string> = {
 		...options.node.env,
-		HOME: process.env.HOME ?? "",
-		USER: process.env.USER ?? "",
-		LANG: process.env.LANG ?? "en_US.UTF-8",
-		TMPDIR: process.env.TMPDIR ?? "/tmp",
-		PATH: [pythonBin, join(options.runtimeDir, "bin"), "/usr/bin", "/bin"].join(":"),
+		...(isWin
+			? {
+					USERPROFILE: process.env.USERPROFILE ?? "",
+					APPDATA: process.env.APPDATA ?? "",
+					LOCALAPPDATA: process.env.LOCALAPPDATA ?? "",
+					SystemRoot: systemRoot,
+					ComSpec: process.env.ComSpec ?? join(systemRoot, "System32", "cmd.exe"),
+					PATHEXT: process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD",
+					TEMP: process.env.TEMP ?? "",
+					TMP: process.env.TMP ?? "",
+				}
+			: {
+					HOME: process.env.HOME ?? "",
+					USER: process.env.USER ?? "",
+					LANG: process.env.LANG ?? "en_US.UTF-8",
+					TMPDIR: process.env.TMPDIR ?? "/tmp",
+				}),
+		PATH: [pythonBin, join(options.runtimeDir, "bin"), ...systemPath].join(delimiter),
 		PI_CODING_AGENT_DIR: agentDir,
 		PI_SKIP_VERSION_CHECK: "1",
-		PI_DDGS_PYTHON: join(pythonBin, "python3"),
-		INHOUSE_MARKITDOWN: join(pythonBin, "markitdown"),
+		PI_DDGS_PYTHON: pythonExe,
+		...(isWin ? { INHOUSE_MARKITDOWN_PYTHON: pythonExe } : { INHOUSE_MARKITDOWN: join(pythonBin, "markitdown") }),
 		INHOUSE_ACCESS_FILE: options.accessFile,
+		// Keep Python from writing .pyc files into the bundled app directory.
+		PYTHONDONTWRITEBYTECODE: "1",
 	};
 
 	const log = openSync(options.logFile, "w");
@@ -252,6 +271,11 @@ export function startAgent(options: AgentOptions): Agent {
 		},
 		async stop() {
 			if (stopped) return;
+			if (isWin) {
+				child.kill();
+				await exited;
+				return;
+			}
 			child.kill("SIGTERM");
 			const killTimer = setTimeout(() => child.kill("SIGKILL"), 5_000);
 			await exited;
