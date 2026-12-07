@@ -112,10 +112,12 @@ const textModel = { id: "text", input: ["text"] };
 const visionModel = { id: "vision", input: ["text", "image"] };
 
 const escapedTemp = JSON.stringify(temp).slice(1, -1);
+const posixTemp = temp.replaceAll("\\", "/");
 const clean = (value) =>
 	JSON.parse(
 		JSON.stringify(value ?? null)
 			.replaceAll(escapedTemp, "<tmp>")
+			.replaceAll(posixTemp, "<tmp>")
 			.replace(/<tmp>(?:\\\\|\/)[^"'\n]*/g, (match) => match.replaceAll("\\\\", "/")),
 	);
 
@@ -162,7 +164,12 @@ const cases = {
 	"grep: a limit above 20 is capped": () => call("grep", { pattern: "line", path: "long.txt", limit: 100 }),
 	"grep: context lines": () => call("grep", { pattern: "^line 250$", path: "long.txt", context: 2 }),
 	"grep: output is cut at 8 KB": () => call("grep", { pattern: "needle", path: "needles.txt" }),
-	"grep: a folder": () => call("grep", { pattern: "^[ab]$", path: "folder" }),
+	"grep: a folder": async () => {
+		const result = await call("grep", { pattern: "^[ab]$", path: "folder" });
+		// ripgrep returns files in parallel filesystem order, which differs between APFS and NTFS.
+		if (result?.content?.[0]?.text) result.content[0].text = result.content[0].text.split("\n").sort().join("\n");
+		return result;
+	},
 	"grep: no matches": () => call("grep", { pattern: "nothing-here", path: "short.txt" }),
 	"grep: matches in protected files are left out": () => call("grep", { pattern: "API_TOKEN", path: "keys" }),
 	"grep: a protected file alone gives no matches": () => call("grep", { pattern: "secret", path: "keys" }),
