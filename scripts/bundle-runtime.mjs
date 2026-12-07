@@ -354,7 +354,7 @@ function findWindowsWinmd() {
 	for (const root of roots) {
 		if (!existsSync(root)) continue;
 		const versionDirs = readdirSync(root, { withFileTypes: true })
-			.filter((entry) => entry.isDirectory() && existsSync(join(root, entry.name, "Windows.winmd")))
+			.filter((entry) => entry.isDirectory() && /^\d+\./.test(entry.name) && existsSync(join(root, entry.name, "Windows.winmd")))
 			.map((entry) => entry.name)
 			.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 		const newest = versionDirs.at(-1);
