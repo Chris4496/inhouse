@@ -18,7 +18,7 @@ Nothing in `vendor/pi` is edited. Everything Inhouse changes about pi lives in `
 | The system prompt ends with `Current date:` and `Current working directory:`, as pi 0.80 had it; pi 1.x drops the date and wraps the folder in `<cwd>` | `prompt-end.ts` |
 | Web search and its Python bridge | `web-search/` |
 
-The first three and web search come from [Chris4496/pi-slm](https://github.com/Chris4496/pi-slm), the fork the app used to vendor. Its Python packages are in `requirements.txt` and its harness plan in `docs/agentic-harness-plan.md`. pi-slm's other changes are not carried over because the app does not use them: the one-replacement `edit` tool and the `bash` wording (the app offers neither tool), the default system prompt (the app passes its own), and the `openai-responses` reasoning switch (the app talks to llama-server over `openai-completions`).
+The first three and web search come from `pi-slm`, the fork the app used to vendor. Its Python packages are in `requirements.txt` and its harness plan in `docs/agentic-harness-plan.md`. pi-slm's other changes are not carried over because the app does not use them: the one-replacement `edit` tool and the `bash` wording (the app offers neither tool), the default system prompt (the app passes its own), and the `openai-responses` reasoning switch (the app talks to llama-server over `openai-completions`).
 
 ## pi-ai-model-data
 
