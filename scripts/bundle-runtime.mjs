@@ -375,9 +375,11 @@ function bundleOcr(target) {
 		const output = join(target, "tesseract.exe");
 		const csc = findCsc();
 		const winmd = findWindowsWinmd();
-		const sysRuntime = join(dirname(csc), "System.Runtime.dll");
 		const refs = [`/reference:${winmd}`];
-		if (existsSync(sysRuntime)) refs.push(`/reference:${sysRuntime}`);
+		for (const dll of ["System.Runtime.dll", "System.Runtime.WindowsRuntime.dll"]) {
+			const candidate = join(dirname(csc), dll);
+			if (existsSync(candidate)) refs.push(`/reference:${candidate}`);
+		}
 		run(csc, ["/nologo", "/optimize", "/target:exe", ...refs, `/out:${output}`, join(ROOT, "native", "ocr.cs")]);
 		run(output, ["--version"]);
 		return;

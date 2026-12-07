@@ -1,0 +1,9 @@
+# Keep LF line endings across macOS, Linux and Windows so vendored model-data
+# manifests and test snapshots keep identical hashes on Windows checkouts.
+* text=auto eol=lf
+
+*.icns binary
+*.ico binary
+*.node binary
+*.png binary
+*.wasm binary
