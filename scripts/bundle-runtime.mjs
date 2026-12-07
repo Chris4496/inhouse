@@ -283,14 +283,24 @@ async function bundleLlama() {
 	run(join(target, binaryName), ["--version"]);
 }
 
+function findPythonDistribution(installDir) {
+	if (!existsSync(installDir)) return undefined;
+	const entries = readdirSync(installDir);
+	const hasPython = (entry) => existsSync(IS_WIN ? join(installDir, entry, "python.exe") : join(installDir, entry, "bin", "python3"));
+	return (
+		entries.find((entry) => entry.startsWith(`cpython-${PYTHON_VERSION}.`) && hasPython(entry)) ??
+		entries.find((entry) => entry.startsWith(`cpython-${PYTHON_VERSION}`) && hasPython(entry))
+	);
+}
+
 function bundlePython() {
 	const installDir = join(CACHE, "python");
-	run("uv", ["python", "install", PYTHON_VERSION, "--install-dir", installDir]);
-	const distribution = readdirSync(installDir).find((entry) => {
-		if (!entry.startsWith(`cpython-${PYTHON_VERSION}`)) return false;
-		const exe = IS_WIN ? join(installDir, entry, "python.exe") : join(installDir, entry, "bin", "python3");
-		return existsSync(exe);
-	});
+	let distribution = force ? undefined : findPythonDistribution(installDir);
+	if (!distribution) {
+		freshDir(installDir);
+		run("uv", ["python", "install", PYTHON_VERSION, "--install-dir", installDir]);
+		distribution = findPythonDistribution(installDir);
+	}
 	if (!distribution) throw new Error(`No CPython ${PYTHON_VERSION} found in ${installDir}`);
 
 	const target = join(RUNTIME, "python");
