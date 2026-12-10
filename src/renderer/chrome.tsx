@@ -1,11 +1,11 @@
 /** The frame around the conversation: icons, the chat list and the folder picker. */
 
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AppPlatform, ChatSummary, ModelChoice, Theme } from "../shared/types.ts";
 import { fileName, Spinner } from "./chat-elements.tsx";
 import { formatBytes, Logo, useSlidingText } from "./components.tsx";
 import { platformCopy } from "./platform.ts";
-import { cn, ghostButton, iconButton, primaryButton } from "./ui.ts";
+import { button, cn, dangerButton, ghostButton, iconButton, primaryButton } from "./ui.ts";
 
 function Icon({ children, size = 16 }: { children: ReactNode; size?: number }) {
 	return (
@@ -331,6 +331,54 @@ function HelpButton({ platform }: { platform: AppPlatform }) {
 	);
 }
 
+/** Confirmation before moving a chat to the Trash. */
+export function DeleteChatDialog(props: {
+	chat: ChatSummary;
+	platform: AppPlatform;
+	onCancel(): void;
+	onConfirm(): void;
+}) {
+	const { onCancel } = props;
+	const handleDismiss = useCallback(
+		(open: boolean) => {
+			if (!open) onCancel();
+		},
+		[onCancel],
+	);
+	const root = useDismiss(true, handleDismiss);
+	const copy = platformCopy(props.platform);
+	return (
+		<div className="fixed inset-0 z-20 grid animate-[fade-in_0.15s_ease-out] place-items-center overflow-y-auto bg-bg/80 p-6">
+			<div
+				className="w-full max-w-[400px] rounded-2xl border border-line bg-surface p-6 text-fg shadow-card"
+				role="alertdialog"
+				aria-modal="true"
+				aria-labelledby="delete-chat-title"
+				aria-describedby="delete-chat-note"
+				data-testid="delete-chat-dialog"
+				ref={root}
+			>
+				<h2 className="text-[1.1rem] font-semibold tracking-tight" id="delete-chat-title">
+					Delete chat?
+				</h2>
+				<p className="mt-2 text-[0.93rem] text-muted [overflow-wrap:anywhere]" id="delete-chat-note">
+					“{props.chat.title}” will be moved to the {copy.trash}.
+					{props.chat.running && " The reply in progress will be stopped."}
+				</p>
+				<div className="mt-5 flex justify-end gap-2">
+					{/* biome-ignore lint/a11y/noAutofocus: focus the safe action when confirming a destructive change */}
+					<button type="button" className={button} data-testid="delete-chat-cancel" autoFocus onClick={props.onCancel}>
+						Cancel
+					</button>
+					<button type="button" className={dangerButton} data-testid="delete-chat-confirm" onClick={props.onConfirm}>
+						Delete
+					</button>
+				</div>
+			</div>
+		</div>
+	);
+}
+
 /** One chat in the sidebar. A title too long for the row slides along while the pointer is on the row. */
 function ChatRow(props: {
 	chat: ChatSummary;
@@ -430,6 +478,7 @@ function ChatRow(props: {
 						className="hidden h-full shrink-0 items-center rounded-lg px-2 text-muted group-hover:flex hover:text-danger focus-visible:flex disabled:!hidden"
 						title={`Move to ${copy.trash}`}
 						aria-label={`Delete chat: ${chat.title}`}
+						aria-haspopup="dialog"
 						disabled={!props.enabled}
 						onClick={() => props.onDelete(chat)}
 					>

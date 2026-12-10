@@ -12,6 +12,9 @@ export const button = `rounded-lg border border-line bg-surface px-3 py-1.5 text
 /** The main action in a view. */
 export const primaryButton = `rounded-lg border border-strong bg-strong px-3 py-1.5 font-semibold text-strong-fg hover:opacity-85 ${disabled} disabled:hover:opacity-40`;
 
+/** Destructive action, such as deleting a chat. */
+export const dangerButton = `rounded-lg border border-danger bg-danger px-3 py-1.5 font-semibold text-strong-fg hover:opacity-85 ${disabled} disabled:hover:opacity-40`;
+
 /** Quiet button: no box until hovered. */
 export const ghostButton = `rounded-lg px-2 py-1 text-muted hover:bg-hover hover:text-fg ${disabled} disabled:hover:bg-transparent disabled:hover:text-muted`;
 

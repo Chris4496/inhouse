@@ -306,6 +306,22 @@ export async function runUiSmoke(window: BrowserWindow, supervisor: Supervisor):
 		await waitFor("the sidebar to reopen", async () => (await sidebarWidth()) === open);
 		if (!(midway > 0 && midway < open)) throw new Error(`The sidebar did not slide: ${open} → ${midway} → 0`);
 		console.log(`[smoke] sidebar slides shut and open (${open}px → ${Math.round(midway)}px midway → 0)`);
+
+		// Deleting a chat asks to confirm first; cancelling keeps it, confirming removes it.
+		const chatCount = () => page<number>(`document.querySelectorAll("[data-testid=chat-item]").length`);
+		const countBeforeDelete = await chatCount();
+		await page(`document.querySelector('[data-testid=chat-item] button[aria-label^="Delete"]').click()`);
+		await waitFor("the delete confirmation dialog", () => page<boolean>(`!!document.querySelector("[data-testid=delete-chat-dialog]")`));
+		await capture(window, "delete-confirm");
+		if ((await chatCount()) !== countBeforeDelete) throw new Error("Chat was deleted before confirming.");
+		await page(`document.querySelector("[data-testid=delete-chat-cancel]").click()`);
+		await waitFor("the delete confirmation dialog to close", () => page<boolean>(`!document.querySelector("[data-testid=delete-chat-dialog]")`));
+		if ((await chatCount()) !== countBeforeDelete) throw new Error("Cancelling delete removed the chat.");
+		await page(`document.querySelector('[data-testid=chat-item] button[aria-label^="Delete"]').click()`);
+		await waitFor("the delete confirmation dialog again", () => page<boolean>(`!!document.querySelector("[data-testid=delete-chat-dialog]")`));
+		await page(`document.querySelector("[data-testid=delete-chat-confirm]").click()`);
+		await waitFor("the chat to be deleted", async () => (await chatCount()) === countBeforeDelete - 1);
+		console.log("[smoke] deleting a chat confirms first, keeps it on cancel, and removes it on confirm");
 	} catch (error) {
 		exitCode = 1;
 		console.error("[smoke] failed:", error);

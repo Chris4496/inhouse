@@ -2,7 +2,7 @@ import { type DragEvent, Fragment, type KeyboardEvent, useCallback, useEffect, u
 import { createRoot } from "react-dom/client";
 import type { AppPlatform, ChatList, ChatSummary, DeskApi, DialogResponse, Settings, Status } from "../shared/types.ts";
 import { fileName, Spinner, Steps, ToolRow, UserMessageBubble } from "./chat-elements.tsx";
-import { ArrowUpIcon, ComposeIcon, FolderIcon, GlobeIcon, ModelPicker, PlusIcon, ProjectPicker, Sidebar, SidebarIcon, StopIcon } from "./chrome.tsx";
+import { ArrowUpIcon, ComposeIcon, DeleteChatDialog, FolderIcon, GlobeIcon, ModelPicker, PlusIcon, ProjectPicker, Sidebar, SidebarIcon, StopIcon } from "./chrome.tsx";
 import { DialogSheet, Logo, Markdown, MessageMeta, readableText, Setup, Thought, useSlidingText } from "./components.tsx";
 import { platformCopy } from "./platform.ts";
 import { type ChatAction, type ChatState, chatReducer, chatsReducer, initialChat, type Item } from "./state.ts";
@@ -140,6 +140,8 @@ function App() {
 	const openingKey = useRef<string>(undefined);
 	/** A saved chat read from disk, shown until its assistant has started. */
 	const [preview, setPreview] = useState<{ key: string; chat: ChatState }>();
+	/** Chat awaiting confirmation before moving to the Trash. */
+	const [pendingDelete, setPendingDelete] = useState<ChatSummary>();
 	const scroller = useRef<HTMLDivElement>(null);
 	const input = useRef<HTMLTextAreaElement>(null);
 	const pinned = useRef(true);
@@ -200,7 +202,10 @@ function App() {
 
 	// A restarted engine has no live chats.
 	useEffect(() => {
-		if (!ready) dispatchChats({ type: "clear" });
+		if (!ready) {
+			dispatchChats({ type: "clear" });
+			setPendingDelete(undefined);
+		}
 	}, [ready]);
 
 	// Conversations are kept only for chats that still have an assistant running.
@@ -399,7 +404,19 @@ function App() {
 		}
 	};
 
-	const deleteChat = (saved: ChatSummary) => void window.desk.deleteChat(saved.key);
+	const deleteChat = (saved: ChatSummary) => setPendingDelete(saved);
+	const deletingChat = pendingDelete
+		? chats.chats.find((entry) => entry.key === pendingDelete.key || (pendingDelete.id !== undefined && entry.id === pendingDelete.id))
+		: undefined;
+	useEffect(() => {
+		if (pendingDelete && !deletingChat) setPendingDelete(undefined);
+	}, [pendingDelete, deletingChat]);
+	const cancelDelete = useCallback(() => setPendingDelete(undefined), []);
+	const confirmDelete = useCallback(() => {
+		if (!deletingChat) return;
+		setPendingDelete(undefined);
+		void window.desk.deleteChat(deletingChat.key);
+	}, [deletingChat]);
 	const renameChat = (saved: ChatSummary, title: string) => void window.desk.renameChat(saved.key, title);
 	const copy = platformCopy(platform);
 
@@ -761,6 +778,8 @@ function App() {
 					</>
 				)}
 			</main>
+
+			{deletingChat && <DeleteChatDialog chat={deletingChat} platform={platform} onCancel={cancelDelete} onConfirm={confirmDelete} />}
 
 			{dragging && (
 				<div className="pointer-events-none fixed inset-0 grid place-items-center border-2 border-dashed border-accent bg-bg/90 font-semibold text-accent">
