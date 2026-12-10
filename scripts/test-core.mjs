@@ -190,9 +190,10 @@ const tests = {
 	},
 	"full access protection allows cloud drives and external volumes while blocking secrets"() {
 		const home = homedir();
+		const externalPath = process.platform === "win32" ? "D:\\Drive\\report.md" : "/Volumes/Drive/report.md";
 		assert.equal(protectedFromFullAccess(join(home, "Library", "Mobile Documents", "notes.md"), true), undefined);
 		assert.equal(protectedFromFullAccess(join(home, "Library", "CloudStorage", "Dropbox", "a.txt"), true), undefined);
-		assert.equal(protectedFromFullAccess("/Volumes/Drive/report.md", true), undefined);
+		assert.equal(protectedFromFullAccess(externalPath, true), undefined);
 		assert.ok(protectedFromFullAccess(join(home, "Library", "Keychains", "login.keychain"), true));
 		assert.ok(protectedFromFullAccess(join(home, ".ssh", "id_ed25519"), true));
 		assert.ok(protectedFromFullAccess(join(home, "Documents", ".env"), true));

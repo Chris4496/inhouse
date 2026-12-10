@@ -2,6 +2,7 @@
 	"extends": "./tsconfig.json",
 	"compilerOptions": {
 		"paths": {
+			"defuddle/node": ["./build/runtime/agent/node_modules/defuddle/dist/node.d.ts"],
 			"*": ["./build/runtime/agent/node_modules/*", "./node_modules/*"]
 		}
 	},
