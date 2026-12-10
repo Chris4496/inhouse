@@ -1,6 +1,6 @@
 /** Types shared by the supervisor, the Electron main process and the renderer. */
 
-import type { ToolCollection } from "../../agent/extensions/tool-catalog.ts";
+export type AppPlatform = "mac" | "windows" | "linux";
 
 export interface WeightFile {
 	repo: string;
@@ -105,6 +105,7 @@ export interface Snapshot {
 	chats: ChatList;
 	/** The window fills the screen, so the macOS window buttons are hidden. */
 	fullscreen: boolean;
+	platform: AppPlatform;
 }
 
 /** A dialog requested by the agent (pi's extension UI protocol). */
@@ -155,7 +156,8 @@ export interface DeskApi {
 	 */
 	previewChat(key: string): Promise<unknown[] | null>;
 	deleteChat(key: string): Promise<void>;
-	prompt(chatId: string, text: string, files: string[], collection?: ToolCollection): Promise<void>;
+	renameChat(key: string, title: string): Promise<void>;
+	prompt(chatId: string, text: string, files: string[]): Promise<void>;
 	stop(chatId: string): Promise<void>;
 	answerNow(chatId: string): Promise<void>;
 	answerDialog(chatId: string, id: string, response: DialogResponse): Promise<void>;

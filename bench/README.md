@@ -7,7 +7,6 @@ npm run bench                                   # every model this Mac is offere
 npm run bench -- --runs 3                       # small models vary; three runs say more
 npm run bench -- --models ling-3.0-tiny-q4      # catalog ids, comma-separated
 npm run bench -- --tasks spreadsheet,compare    # only some tasks
-npm run bench -- --collection documents --tasks compare,compare-attached
 npm run bench -- --suite path/to/another-suite  # a folder with its own tasks.json and workspace/
 ```
 

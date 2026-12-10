@@ -16,7 +16,7 @@ export interface SavedChat {
 /** A chat's title: the first line of its first message, or its first attachment. */
 export function chatTitle(text: string, files: string[]): string {
 	const firstLine = text.trim().split("\n")[0] ?? "";
-	return firstLine.slice(0, TITLE_LENGTH) || files[0]?.split("/").pop() || "Untitled chat";
+	return firstLine.slice(0, TITLE_LENGTH) || files[0]?.split(/[/\\]/).filter(Boolean).pop() || "Untitled chat";
 }
 
 interface CacheEntry {

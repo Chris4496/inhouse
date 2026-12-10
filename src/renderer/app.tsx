@@ -1,10 +1,10 @@
 import { type DragEvent, Fragment, type KeyboardEvent, useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import type { ToolCollection } from "../../agent/extensions/tool-catalog.ts";
-import type { ChatList, ChatSummary, DeskApi, DialogResponse, Settings, Status } from "../shared/types.ts";
+import type { AppPlatform, ChatList, ChatSummary, DeskApi, DialogResponse, Settings, Status } from "../shared/types.ts";
 import { fileName, Spinner, Steps, ToolRow, UserMessageBubble } from "./chat-elements.tsx";
 import { ArrowUpIcon, ComposeIcon, FolderIcon, GlobeIcon, ModelPicker, PlusIcon, ProjectPicker, Sidebar, SidebarIcon, StopIcon } from "./chrome.tsx";
 import { DialogSheet, Logo, Markdown, MessageMeta, readableText, Setup, Thought, useSlidingText } from "./components.tsx";
+import { platformCopy } from "./platform.ts";
 import { type ChatAction, type ChatState, chatReducer, chatsReducer, initialChat, type Item } from "./state.ts";
 import { button, card, chip, cn, ghostButton, iconButton, primaryButton } from "./ui.ts";
 
@@ -80,7 +80,6 @@ function stepsLabel(steps: Piece[]): string {
 
 interface Starter {
 	title: string;
-	collection: ToolCollection;
 	/** Number of files to ask for before sending. */
 	files?: number;
 	prompt: string;
@@ -89,19 +88,17 @@ interface Starter {
 const STARTERS: Starter[] = [
 	{
 		title: "Summarise a document",
-		collection: "documents",
 		files: 1,
 		prompt: "Summarise the attached document. Give the main points, any decisions, and any actions with owners and dates.",
 	},
 	{
 		title: "Compare two documents",
-		collection: "documents",
 		files: 2,
 		prompt: "Read both attached files, one at a time. Compare what stayed the same and what changed or conflicts in a table. Name both files in the column headers. Cite the line numbers before │ for the changed items.",
 	},
-	{ title: "Research a topic", collection: "research", prompt: "Research this and give me a short briefing with sources: " },
-	{ title: "Find a file", collection: "files", prompt: "Find a file in the shared folder: " },
-	{ title: "Draft an email", collection: "general", prompt: "Draft a short, polite email to [who] about [what]. " },
+	{ title: "Research a topic", prompt: "Research this and give me a short briefing with sources: " },
+	{ title: "Find a file", prompt: "Find a file in the shared folder: " },
+	{ title: "Draft an email", prompt: "Draft a short, polite email to [who] about [what]. " },
 ];
 
 function greeting(): string {
@@ -131,11 +128,12 @@ function App() {
 	const [chats, setChats] = useState<ChatList>({ chats: [], foregroundCwd: "" });
 	const [conversations, dispatchChats] = useReducer(chatsReducer, {});
 	const [draft, setDraft] = useState("");
-	const [draftCollection, setDraftCollection] = useState<ToolCollection>("general");
 	const [files, setFiles] = useState<string[]>([]);
 	const [dragging, setDragging] = useState(false);
+	const dragDepth = useRef(0);
 	const [collapsed, setCollapsed] = useState(readCollapsed);
 	const [fullscreen, setFullscreen] = useState(false);
+	const [platform, setPlatform] = useState<AppPlatform>("mac");
 	/** Chat the user just clicked, highlighted while its assistant starts. */
 	const [opening, setOpening] = useState<string>();
 	/** The latest chat clicked, so a slower earlier click cannot undo it. */
@@ -152,6 +150,7 @@ function App() {
 			setSettings(snapshot.settings);
 			setChats(snapshot.chats);
 			setFullscreen(snapshot.fullscreen);
+			setPlatform(snapshot.platform);
 		});
 		const unsubscribe = [
 			window.desk.onStatus(setStatus),
@@ -246,7 +245,7 @@ function App() {
 		element.style.height = `${Math.min(element.scrollHeight, 200)}px`;
 	}, [draft, empty]);
 
-	const toggleSidebar = () => {
+	const toggleSidebar = useCallback(() => {
 		setCollapsed((value) => {
 			try {
 				localStorage.setItem("sidebar", value ? "open" : "collapsed");
@@ -255,19 +254,18 @@ function App() {
 			}
 			return !value;
 		});
-	};
+	}, []);
 
 	const send = useCallback(
-		async (text: string, attached: string[], collection: ToolCollection) => {
+		async (text: string, attached: string[]) => {
 			const message = text.trim();
 			if (!message || chat.busy || busyElsewhere || !ready || !chatId || preview) return;
 			pinned.current = true;
 			dispatch({ type: "user", text: message, files: attached, at: Date.now() });
 			setDraft("");
-			setDraftCollection("general");
 			setFiles([]);
 			try {
-				await window.desk.prompt(chatId, message, attached, collection);
+				await window.desk.prompt(chatId, message, attached);
 			} catch (error) {
 				dispatch({ type: "failed", text: error instanceof Error ? error.message : "The message could not be sent." });
 			}
@@ -280,7 +278,6 @@ function App() {
 	const runStarter = async (starter: Starter) => {
 		if (!starter.files) {
 			setDraft(starter.prompt);
-			setDraftCollection(starter.collection);
 			input.current?.focus();
 			return;
 		}
@@ -291,22 +288,22 @@ function App() {
 			// Not enough files yet: keep them and let the user add the rest.
 			addFiles(picked);
 			setDraft(starter.prompt);
-			setDraftCollection(starter.collection);
 			input.current?.focus();
 			return;
 		}
-		await send(starter.prompt, attached, starter.collection);
+		await send(starter.prompt, attached);
 	};
 
 	const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
 		if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
 			event.preventDefault();
-			void send(draft, files, draftCollection);
+			void send(draft, files);
 		}
 	};
 
 	const onDrop = (event: DragEvent) => {
 		event.preventDefault();
+		dragDepth.current = 0;
 		setDragging(false);
 		addFiles([...event.dataTransfer.files].map((file) => window.desk.pathForFile(file)));
 	};
@@ -318,11 +315,37 @@ function App() {
 	};
 
 	// A reply in progress keeps going in the background when the user moves to another chat.
-	const newChat = async () => {
+	const newChat = useCallback(async () => {
 		setFiles([]);
 		await window.desk.newChat();
 		input.current?.focus();
-	};
+	}, []);
+
+	// Keyboard shortcuts: Cmd/Ctrl+N for a new chat, Cmd/Ctrl+B for the sidebar.
+	useEffect(() => {
+		const onGlobalKeyDown = (event: globalThis.KeyboardEvent) => {
+			const mod = platform === "mac" ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+			if (!mod || event.altKey || event.shiftKey) return;
+			const key = event.key.toLowerCase();
+			if (key === "n" && ready) {
+				event.preventDefault();
+				void newChat();
+			} else if (key === "b") {
+				event.preventDefault();
+				toggleSidebar();
+			}
+		};
+		const clearDrag = () => {
+			dragDepth.current = 0;
+			setDragging(false);
+		};
+		window.addEventListener("keydown", onGlobalKeyDown);
+		window.addEventListener("blur", clearDrag);
+		return () => {
+			window.removeEventListener("keydown", onGlobalKeyDown);
+			window.removeEventListener("blur", clearDrag);
+		};
+	}, [platform, ready, newChat, toggleSidebar]);
 
 	const openChat = async (saved: ChatSummary) => {
 		if (saved.id && saved.id === chatId) return;
@@ -377,6 +400,8 @@ function App() {
 	};
 
 	const deleteChat = (saved: ChatSummary) => void window.desk.deleteChat(saved.key);
+	const renameChat = (saved: ChatSummary, title: string) => void window.desk.renameChat(saved.key, title);
+	const copy = platformCopy(platform);
 
 	const activeKey = opening ?? chats.chats.find((entry) => entry.id === chatId)?.key;
 	const workspace = chats.foregroundCwd;
@@ -454,10 +479,7 @@ function App() {
 					value={draft}
 					disabled={!ready}
 					placeholder={busyElsewhere ? "Another chat is still working…" : empty ? "Ask anything, or drop a file here" : "Reply…"}
-					onChange={(event) => {
-						setDraft(event.target.value);
-						if (!event.target.value) setDraftCollection("general");
-					}}
+					onChange={(event) => setDraft(event.target.value)}
 					onKeyDown={onKeyDown}
 				/>
 				<div className="mt-2 flex items-center justify-between">
@@ -482,7 +504,7 @@ function App() {
 							data-testid="search-toggle"
 							aria-pressed={settings.web}
 							disabled={!ready}
-							title={settings.web ? "Web search is on. Click to keep everything on this Mac." : "Web search is off; nothing leaves this Mac. Click to turn it on."}
+							title={settings.web ? `Web search is on. Click to keep everything on ${copy.device}.` : `Web search is off; nothing leaves ${copy.device}. Click to turn it on.`}
 							onClick={() => void window.desk.setWeb(!settings.web)}
 						>
 							<GlobeIcon />
@@ -507,7 +529,7 @@ function App() {
 								aria-label="Send"
 								title={busyElsewhere ? "Another chat is still working" : "Send"}
 								disabled={!draft.trim() || !ready || busyElsewhere || preview !== undefined}
-								onClick={() => void send(draft, files, draftCollection)}
+								onClick={() => void send(draft, files)}
 							>
 								<ArrowUpIcon />
 							</button>
@@ -518,12 +540,12 @@ function App() {
 			<div className="flex items-center justify-between gap-2 px-1.5 pt-1.5 text-[0.87rem] text-muted">
 				<div className="flex min-w-0 items-center gap-1.5">
 				{empty ? (
-					<ProjectPicker workspace={workspace} recent={recentFolders} disabled={!ready} />
+					<ProjectPicker workspace={workspace} recent={recentFolders} disabled={!ready} platform={platform} />
 				) : (
 					<button
 						type="button"
 						className={cn(ghostButton, "flex max-w-[260px] items-center gap-1.5")}
-						title={`Show ${workspace} in Finder`}
+						title={`Show ${workspace} in ${copy.fileManager}`}
 						onClick={() => void window.desk.openWorkspace()}
 					>
 						<FolderIcon />
@@ -534,13 +556,13 @@ function App() {
 					<span
 						className="shrink-0 rounded-full bg-danger/10 px-2 py-px text-[0.8rem] text-danger"
 						data-testid="full-access"
-						title="The assistant can read and save files in any folder on this Mac. Turn this off in Settings."
+						title={`The assistant can read and save files in any folder on ${copy.device}. Turn this off in Settings.`}
 					>
 						Full access
 					</span>
 				)}
 				</div>
-				<ModelPicker label={model?.trait ?? ""} description={model?.description ?? ""} current={settings.model} disabled={!ready || chat.busy || busyElsewhere} onChoose={(id) => void switchModel(id)} />
+				<ModelPicker label={model?.trait ?? ""} name={model?.name ?? ""} description={model?.description ?? ""} current={settings.model} disabled={!ready || chat.busy || busyElsewhere} platform={platform} onChoose={(id) => void switchModel(id)} />
 			</div>
 		</div>
 	);
@@ -549,13 +571,20 @@ function App() {
 		// biome-ignore lint/a11y/noStaticElementInteractions: files can be dropped anywhere on the window; the + button does the same for keyboards
 		<div
 			className="flex h-full"
+			onDragEnter={(event) => {
+				if (!ready || !event.dataTransfer.types.includes("Files")) return;
+				event.preventDefault();
+				dragDepth.current += 1;
+				setDragging(true);
+			}}
 			onDragOver={(event) => {
 				if (!ready || !event.dataTransfer.types.includes("Files")) return;
 				event.preventDefault();
-				setDragging(true);
 			}}
 			onDragLeave={(event) => {
-				if (event.currentTarget === event.target) setDragging(false);
+				if (!event.dataTransfer.types.includes("Files")) return;
+				dragDepth.current = Math.max(0, dragDepth.current - 1);
+				if (dragDepth.current === 0) setDragging(false);
 			}}
 			onDrop={onDrop}
 		>
@@ -572,10 +601,12 @@ function App() {
 					enabled={ready}
 					theme={settings.theme}
 					fullAccess={settings.fullAccess}
+					platform={platform}
 					fullscreen={fullscreen}
 					onToggle={toggleSidebar}
 					onNew={() => void newChat()}
 					onOpen={(saved) => void openChat(saved)}
+					onRename={renameChat}
 					onDelete={deleteChat}
 				/>
 			</div>
@@ -625,7 +656,7 @@ function App() {
 					)}
 				</div>
 				{!ready ? (
-					<Setup status={status as Exclude<Status, { phase: "ready" }>} />
+					<Setup status={status as Exclude<Status, { phase: "ready" }>} platform={platform} />
 				) : !chatId && !preview ? (
 					<div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
 						<p role="status" className="text-muted">The assistant for this chat stopped. Reopen the chat from the sidebar or start a new one.</p>
@@ -652,7 +683,7 @@ function App() {
 								</button>
 							))}
 						</div>
-						<p className="mt-auto w-full pt-6 text-center text-[0.78rem] text-muted">Runs on this Mac. Answers can be wrong, so check what matters.</p>
+						<p className="mt-auto w-full pt-6 text-center text-[0.78rem] text-muted">Runs on {copy.device}. Answers can be wrong, so check what matters.</p>
 					</div>
 				) : (
 					<>
@@ -683,7 +714,7 @@ function App() {
 										}
 										if (piece.part !== "other") return null;
 										const item = piece.item;
-										if (item.kind === "tool") return <ToolRow item={item} workspace={workspace} onOpenFile={(path) => void window.desk.openFile(path)} key={item.id} />;
+										if (item.kind === "tool") return <ToolRow item={item} workspace={workspace} platform={platform} onOpenFile={(path) => void window.desk.openFile(path)} key={item.id} />;
 										return (
 											<p className={cn("text-[0.9rem]", item.tone === "error" ? "text-danger" : "text-muted")} key={item.id}>
 												{item.text}

@@ -199,7 +199,11 @@ if (!update) {
 		const result = await call("read", { path: "long.txt", all: true, ...range });
 		assert.match(result.error, /omit offset, limit, and query/);
 	}
-	console.log("PASS read returns all text only when requested and rejects conflicting range options");
+	write("huge.txt", Array.from({ length: 4000 }, (_, index) => `row-${index + 1} ${"x".repeat(40)}`).join("\n"));
+	const capped = await call("read", { path: "huge.txt", all: true });
+	assert.match(capped.content?.[0]?.text ?? "", /Truncated at 128KB to fit context/);
+	assert.equal(capped.details?.truncation?.truncated, true);
+	console.log("PASS read returns all text only when requested, caps huge files, and rejects conflicting range options");
 
 	const fullSheet = await call("read", { path: "sales.xlsx", all: true });
 	assert.match(fullSheet.content?.[0]?.text, /\[Showing lines 1-303 of 303\.\]$/);
@@ -243,7 +247,7 @@ if (!update) {
 	console.log("PASS web passages reuse the fetched source");
 
 	const searchAccess = join(temp, "search-access.json");
-	writeFileSync(searchAccess, JSON.stringify({ collection: "research", web: true }));
+	writeFileSync(searchAccess, JSON.stringify({ web: true }));
 	process.env.INHOUSE_ACCESS_FILE = searchAccess;
 	const bridge = spawnSync(python, ["-c", `
 import runpy, sys
@@ -348,7 +352,7 @@ for first in ([], bridge["DDGSException"]("Provider unavailable")):
 	const stop = new AbortController();
 	stop.abort();
 	await assert.rejects(discover("stopped search", stop.signal), { name: "AbortError" });
-	writeFileSync(searchAccess, JSON.stringify({ collection: "general", web: false }));
+	writeFileSync(searchAccess, JSON.stringify({ web: false }));
 	await assert.rejects(discover("policy"), /switched off/);
 	assert.deepEqual(attempts, []);
 	console.log("PASS stopped or disabled searches do not contact providers");

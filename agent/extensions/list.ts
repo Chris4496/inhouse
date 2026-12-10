@@ -12,7 +12,9 @@ import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { MAX_LIST_ENTRIES, resolveToolPath } from "./paths.ts";
+import { loadAccess } from "./access.ts";
+import { canonical, MAX_LIST_ENTRIES, resolveToolPath } from "./paths.ts";
+import { refusalFor } from "./protect.ts";
 
 const ListParameters = Type.Object({
 	path: Type.Optional(Type.String({ description: "Folder to list (default: the shared folder)" })),
@@ -35,6 +37,64 @@ function stamp(date: Date): string {
 	return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
 }
 
+export function listDirectory(folder: string, options: { sort?: "name" | "newest" | "oldest"; limit?: number } = {}): string {
+	let names: string[];
+	try {
+		names = readdirSync(folder);
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === "ENOENT") throw new Error(`There is no folder at ${folder}.`);
+		if (code === "ENOTDIR") throw new Error(`${folder} is a file, not a folder.`);
+		throw new Error(`The folder could not be listed: ${error instanceof Error ? error.message : String(error)}`);
+	}
+
+	const access = loadAccess();
+	const filterProtected = access.roots.length > 0 || access.full;
+	const entries: Entry[] = [];
+	let protectedOmitted = false;
+	for (const name of names) {
+		const fullPath = join(folder, name);
+		try {
+			if (filterProtected) {
+				const verdict = refusalFor(canonical(fullPath), access, { write: false, attachable: false });
+				if (verdict && "protected" in verdict) {
+					protectedOmitted = true;
+					continue;
+				}
+			}
+			const stats = statSync(fullPath);
+			entries.push({ name, folder: stats.isDirectory(), modified: stats.mtime });
+		} catch {
+			// Gone, or a link to nothing: leave it out.
+		}
+	}
+	if (entries.length === 0) {
+		return protectedOmitted
+			? "(empty folder)\n\n[Protected items (passwords, keys, hidden files or app data) were left out.]"
+			: "(empty folder)";
+	}
+
+	const sort = options.sort ?? "name";
+	if (sort === "name") entries.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+	else entries.sort((a, b) => (sort === "newest" ? b.modified.getTime() - a.modified.getTime() : a.modified.getTime() - b.modified.getTime()));
+
+	const limit = Math.max(1, Math.min(MAX_LIST_ENTRIES, Math.floor(options.limit && options.limit > 0 ? options.limit : MAX_LIST_ENTRIES)));
+	const shown = entries.slice(0, limit);
+	const lines = shown.map((entry) => `${sort === "name" ? "" : `${stamp(entry.modified)}  `}${entry.name}${entry.folder ? "/" : ""}`);
+
+	const total = entries.length;
+	let note: string;
+	if (sort !== "name") {
+		note = total > shown.length ? `These are the ${shown.length} ${sort} of ${total} items, ${sort} first.` : `All ${total} items, ${sort} first.`;
+	} else if (total > shown.length) {
+		note = `Only the first ${shown.length} of ${total} items are shown, in name order. ${total - shown.length} more are not shown, so the last name above is NOT the newest item. To find the most recent items, call ls again with sort "newest". To find a particular file, use find.`;
+	} else {
+		note = `All ${total} items, in name order. Name order is not date order: for the most recent items, call ls again with sort "newest".`;
+	}
+	if (protectedOmitted) note += " Protected items (passwords, keys, hidden files or app data) were left out.";
+	return `${lines.join("\n")}\n\n[${note}]`;
+}
+
 const listTool = defineTool({
 	name: "ls",
 	label: "ls",
@@ -45,46 +105,10 @@ const listTool = defineTool({
 	async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 		signal?.throwIfAborted();
 		const folder = resolveToolPath(params.path?.trim() || ".", ctx.cwd);
-		let names: string[];
-		try {
-			names = readdirSync(folder);
-		} catch (error) {
-			const code = (error as NodeJS.ErrnoException).code;
-			if (code === "ENOENT") throw new Error(`There is no folder at ${folder}.`);
-			if (code === "ENOTDIR") throw new Error(`${folder} is a file, not a folder.`);
-			throw new Error(`The folder could not be listed: ${error instanceof Error ? error.message : String(error)}`);
-		}
-
-		const entries: Entry[] = [];
-		for (const name of names) {
-			try {
-				const stats = statSync(join(folder, name));
-				entries.push({ name, folder: stats.isDirectory(), modified: stats.mtime });
-			} catch {
-				// Gone, or a link to nothing: leave it out.
-			}
-		}
-		const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: {} });
-		if (entries.length === 0) return text("(empty folder)");
-
-		const sort = params.sort ?? "name";
-		if (sort === "name") entries.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
-		else entries.sort((a, b) => (sort === "newest" ? b.modified.getTime() - a.modified.getTime() : a.modified.getTime() - b.modified.getTime()));
-
-		const limit = Math.max(1, Math.min(MAX_LIST_ENTRIES, Math.floor(params.limit && params.limit > 0 ? params.limit : MAX_LIST_ENTRIES)));
-		const shown = entries.slice(0, limit);
-		const lines = shown.map((entry) => `${sort === "name" ? "" : `${stamp(entry.modified)}  `}${entry.name}${entry.folder ? "/" : ""}`);
-
-		const total = entries.length;
-		let note: string;
-		if (sort !== "name") {
-			note = total > shown.length ? `These are the ${shown.length} ${sort} of ${total} items, ${sort} first.` : `All ${total} items, ${sort} first.`;
-		} else if (total > shown.length) {
-			note = `Only the first ${shown.length} of ${total} items are shown, in name order. ${total - shown.length} more are not shown, so the last name above is NOT the newest item. To find the most recent items, call ls again with sort "newest". To find a particular file, use find.`;
-		} else {
-			note = `All ${total} items, in name order. Name order is not date order: for the most recent items, call ls again with sort "newest".`;
-		}
-		return text(`${lines.join("\n")}\n\n[${note}]`);
+		return {
+			content: [{ type: "text" as const, text: listDirectory(folder, { sort: params.sort, limit: params.limit }) }],
+			details: {},
+		};
 	},
 });
 

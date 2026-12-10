@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync,
 import { homedir, totalmem } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import systemPrompt from "../../agent/SYSTEM.md";
-import type { ToolCollection } from "../../agent/extensions/tool-catalog.ts";
+import { protectedFromFullAccess } from "../../agent/extensions/protect.ts";
 import { ANSWER_NOW_PROMPT, continuePrompt, messageText, withAttachments } from "../shared/attachments.ts";
 import type { AgentEvent, CatalogModel, ChatList, ChatSummary, DialogResponse, ModelChoice, Settings, Status, Theme } from "../shared/types.ts";
 import { type Agent, startAgent } from "./agent.ts";
@@ -37,7 +37,6 @@ interface LiveChat {
 	ready: Promise<void>;
 	cwd: string;
 	accessFile: string;
-	collection: ToolCollection;
 	/** Files the user attached in this chat; readable in addition to its folder. */
 	attached: Set<string>;
 	/** Session file that pi will write when the first reply is ready. */
@@ -378,7 +377,22 @@ export class Supervisor {
 		});
 	}
 
-	async prompt(chatId: string, text: string, files: string[], collection: ToolCollection = "general"): Promise<void> {
+	renameChat(key: string, title: string): void {
+		const cleaned = title.replace(/\s+/g, " ").trim().slice(0, 80);
+		if (!cleaned) return;
+		const live = this.findLive(key);
+		const path = live?.path ?? key;
+		if (live) {
+			live.title = cleaned;
+			live.titleTried = true;
+		}
+		if (dirname(path) === this.sessionDir && path.endsWith(".jsonl")) {
+			this.titles.set(path, cleaned);
+		}
+		this.emitChats();
+	}
+
+	async prompt(chatId: string, text: string, files: string[]): Promise<void> {
 		const chat = this.live.get(chatId);
 		if (!chat) throw new Error("This chat is no longer active. Open it again from the list.");
 		if (chat.busy) throw new Error("This chat is still working. Wait for it to finish, or stop it first.");
@@ -412,7 +426,6 @@ export class Supervisor {
 				writeAttachmentGrants(chat.path, attached);
 				chat.attached = attached;
 			}
-			chat.collection = collection;
 			if (chat.answerNow === "requested") chat.answerNow = "answering";
 			this.writeAccess(chat);
 			await chat.agent.prompt(withAttachments(text, files));
@@ -509,13 +522,12 @@ export class Supervisor {
 			const cwd = realPath(chat.cwd);
 			if (within(target, cwd) || chat.attached.has(target)) return true;
 		}
-		// With full access the assistant can save elsewhere in the home folder; the
-		// guard keeps it out of hidden folders, ~/Library, ~/AppData and app bundles, and so does this.
+		// With full access the assistant can save elsewhere in the home folder,
+		// cloud drives under ~/Library, and external/data drives; keep the exact
+		// same guard boundary (protect.ts) when deciding what "Open" may touch.
 		const home = realPath(homedir());
-		if (this.settings.fullAccess && within(target, home) && normalize(target) !== normalize(home)) {
-			const parts = target.slice(home.endsWith(sep) ? home.length : home.length + 1).split(sep);
-			const top = parts[0]?.toLowerCase();
-			return top !== "library" && top !== "appdata" && !parts.some((part) => part.startsWith(".") || part.toLowerCase().endsWith(".app"));
+		if (this.settings.fullAccess && normalize(target) !== normalize(home)) {
+			return protectedFromFullAccess(target, true) === undefined;
 		}
 		return false;
 	}
@@ -534,7 +546,7 @@ export class Supervisor {
 		try {
 			this.setStatus({ phase: "starting", step: "engine", model });
 			const pidFile = join(this.options.dataDir, "llama.pid");
-			stopStaleServer(pidFile);
+			await stopStaleServer(pidFile);
 			const weightsPath = findWeightFile(this.model.weights, this.modelsDir);
 			if (!weightsPath) throw new Error("The model file is missing.");
 			const llama = await startLlamaServer({
@@ -596,7 +608,6 @@ export class Supervisor {
 			id,
 			cwd,
 			accessFile,
-			collection: "general",
 			attached: sessionPath ? readAttachmentGrants(sessionPath) : new Set(),
 			path: sessionPath,
 			startedAt: Date.now(),
@@ -815,7 +826,7 @@ export class Supervisor {
 	}
 
 	private writeAccess(chat: LiveChat): void {
-		const access = { roots: [chat.cwd], files: [...chat.attached], web: this.settings.web, full: this.settings.fullAccess, collection: chat.collection, answerNow: chat.answerNow === "answering" };
+		const access = { roots: [chat.cwd], files: [...chat.attached], web: this.settings.web, full: this.settings.fullAccess, answerNow: chat.answerNow === "answering" };
 		writeFileAtomic(chat.accessFile, JSON.stringify(access, undefined, "\t"), { mode: 0o600 });
 	}
 

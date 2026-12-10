@@ -1,0 +1,9 @@
+{
+	"extends": "./tsconfig.json",
+	"compilerOptions": {
+		"paths": {
+			"*": ["./build/runtime/agent/node_modules/*", "./node_modules/*"]
+		}
+	},
+	"include": ["agent/extensions/**/*.ts"]
+}

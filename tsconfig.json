@@ -14,5 +14,15 @@
 		"verbatimModuleSyntax": true,
 		"types": ["node"]
 	},
-	"include": ["src"]
+	"include": [
+		"src",
+		"agent/extensions/access.ts",
+		"agent/extensions/image-type.ts",
+		"agent/extensions/math.ts",
+		"agent/extensions/net-address.ts",
+		"agent/extensions/paths.ts",
+		"agent/extensions/protect.ts",
+		"agent/extensions/read-cache.ts",
+		"agent/extensions/tool-catalog.ts"
+	]
 }

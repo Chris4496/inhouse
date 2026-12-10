@@ -1,8 +1,9 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 import { type ReactNode, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import type { DialogRequest, DialogResponse, ModelChoice, Status } from "../shared/types.ts";
+import type { AppPlatform, DialogRequest, DialogResponse, ModelChoice, Status } from "../shared/types.ts";
 import { Spinner } from "./chat-elements.tsx";
+import { platformCopy } from "./platform.ts";
 import { button, card, cn, linkButton, primaryButton } from "./ui.ts";
 
 marked.setOptions({ gfm: true, breaks: true });
@@ -121,10 +122,13 @@ export function useSlidingText<T extends HTMLElement>() {
 /** The small line under a message: when it was written, and a button to copy it. */
 export function MessageMeta({ time, text, align }: { time?: number; text: string; align: "start" | "end" }) {
 	const [copied, setCopied] = useState(false);
+	const timer = useRef<number | undefined>(undefined);
+	useEffect(() => () => window.clearTimeout(timer.current), []);
 	const copy = () => {
 		void window.desk.copyText(text).then(() => {
 			setCopied(true);
-			setTimeout(() => setCopied(false), 1500);
+			window.clearTimeout(timer.current);
+			timer.current = window.setTimeout(() => setCopied(false), 1500);
 		});
 	};
 	return (
@@ -185,25 +189,27 @@ const setupHint = "text-[0.87rem] text-muted";
 
 /** Everything shown before the assistant is ready. */
 /** On the download screen: the way back to a model that needs no download, or on to another one. */
-function OtherModels({ current }: { current: string }) {
+function OtherModels({ current, platform }: { current: string; platform: AppPlatform }) {
 	const [models, setModels] = useState<ModelChoice[]>([]);
 	useEffect(() => {
 		void window.desk.listModels().then(setModels);
 	}, []);
 	const others = models.filter((model) => model.id !== current);
 	if (others.length === 0) return null;
+	const copy = platformCopy(platform);
 	return (
 		<div className="flex flex-col items-center gap-1">
 			{others.map((model) => (
 				<button type="button" className={linkButton} key={model.id} data-testid="other-model" onClick={() => void window.desk.setModel(model.id)}>
-					Use {model.name} instead{model.installed ? " (already on this Mac)" : ` (${formatBytes(model.downloadBytes)})`}
+					Use {model.name} instead{model.installed ? ` (already on ${copy.device})` : ` (${formatBytes(model.downloadBytes)})`}
 				</button>
 			))}
 		</div>
 	);
 }
 
-export function Setup({ status }: { status: Exclude<Status, { phase: "ready" }> }) {
+export function Setup({ status, platform = "mac" }: { status: Exclude<Status, { phase: "ready" }>; platform?: AppPlatform }) {
+	const copy = platformCopy(platform);
 	let body: ReactNode;
 	switch (status.phase) {
 		case "checking":
@@ -220,12 +226,12 @@ export function Setup({ status }: { status: Exclude<Status, { phase: "ready" }> 
 				<>
 					<h1 className={setupTitle}>One download and you’re set</h1>
 					<p className="text-muted">
-						Inhouse runs an AI model on this Mac, so your documents stay with you. It needs to download the model once (
+						Inhouse runs an AI model on {copy.device}, so your documents stay with you. It needs to download the model once (
 						{formatBytes(status.model.downloadBytes)}).
 					</p>
 					{short && (
 						<p className="text-danger">
-							This Mac has {formatBytes(status.freeDiskBytes ?? 0)} of free space, which is not enough. Free up some space
+							{copy.device[0]?.toUpperCase()}{copy.device.slice(1)} has {formatBytes(status.freeDiskBytes ?? 0)} of free space, which is not enough. Free up some space
 							first.
 						</p>
 					)}
@@ -233,7 +239,7 @@ export function Setup({ status }: { status: Exclude<Status, { phase: "ready" }> 
 						Download model
 					</button>
 					<p className={setupHint}>Wi-Fi recommended. If you quit, the download continues where it stopped.</p>
-					<OtherModels current={status.model.id} />
+					<OtherModels current={status.model.id} platform={platform} />
 				</>
 			);
 			break;

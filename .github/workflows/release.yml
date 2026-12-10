@@ -54,6 +54,9 @@ jobs:
       - name: Build full runtime
         run: npm run bundle
 
+      - name: Type-check extensions
+        run: npm run check:extensions
+
       - name: Guard tests
         run: npm run test:guard
 

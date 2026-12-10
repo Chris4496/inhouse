@@ -1,9 +1,10 @@
 /** The frame around the conversation: icons, the chat list and the folder picker. */
 
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ChatSummary, ModelChoice, Theme } from "../shared/types.ts";
+import type { AppPlatform, ChatSummary, ModelChoice, Theme } from "../shared/types.ts";
 import { fileName, Spinner } from "./chat-elements.tsx";
 import { formatBytes, Logo, useSlidingText } from "./components.tsx";
+import { platformCopy } from "./platform.ts";
 import { cn, ghostButton, iconButton, primaryButton } from "./ui.ts";
 
 function Icon({ children, size = 16 }: { children: ReactNode; size?: number }) {
@@ -111,6 +112,17 @@ const CloseIcon = () => (
 		<path d="m4 4 8 8M12 4l-8 8" />
 	</Icon>
 );
+const PencilIcon = () => (
+	<Icon size={12}>
+		<path d="M11.3 2.7a1.4 1.4 0 0 1 2 2L5.5 12.5l-3 .7.7-3z" />
+	</Icon>
+);
+const SearchIcon = () => (
+	<Icon size={13}>
+		<circle cx="7" cy="7" r="4.8" />
+		<path d="m10.8 10.8 3 3" />
+	</Icon>
+);
 
 function dayLabel(timestamp: number): string {
 	const date = new Date(timestamp);
@@ -188,9 +200,10 @@ function ThemeSwitch(props: { theme: Theme }) {
 }
 
 /** The settings button at the foot of the sidebar, and the panel it opens. */
-function SettingsMenu(props: { theme: Theme; fullAccess: boolean }) {
+function SettingsMenu(props: { theme: Theme; fullAccess: boolean; platform: AppPlatform }) {
 	const [open, setOpen] = useState(false);
 	const root = useDismiss(open, setOpen);
+	const copy = platformCopy(props.platform);
 	return (
 		<div ref={root}>
 			<button
@@ -232,7 +245,7 @@ function SettingsMenu(props: { theme: Theme; fullAccess: boolean }) {
 						</button>
 					</div>
 					<p className="px-0.5 pt-1 text-[0.78rem] text-muted" id="full-access-note">
-						Lets the assistant read and save files in any folder on this Mac. Passwords, keys and system files stay off limits.
+						Lets the assistant read and save files in any folder on {copy.device}. Passwords, keys and system files stay off limits.
 					</p>
 				</div>
 			)}
@@ -240,31 +253,35 @@ function SettingsMenu(props: { theme: Theme; fullAccess: boolean }) {
 	);
 }
 
-const HELP: Array<{ title: string; text: string }> = [
-	{ title: "Ask in plain words", text: "Type what you need in the message box, or start from one of the suggestions under it." },
-	{
-		title: "Bring your files",
-		text: "Press + or drop files onto the window. It reads PDF, Word, Excel and PowerPoint files, and the text in images.",
-	},
-	{
-		title: "One folder to work in",
-		text: "The assistant reads and saves files only in the folder shown under the message box, and asks before replacing a file. Choose the folder there before you start a chat. To let it reach your other folders, turn on Full access in Settings.",
-	},
-	{ title: "Search the web, or not", text: "With Search on, it can look things up online. Turn it off and nothing leaves this Mac." },
-	{
-		title: "Your chats are kept",
-		text: "Each chat is saved in the sidebar. One chat can reply at a time; you can read the others while you wait.",
-	},
-	{
-		title: "Private, and worth checking",
-		text: "The model runs on this Mac, with no account. It is a small model and can be wrong, so check what matters.",
-	},
-];
+function helpEntries(platform: AppPlatform): Array<{ title: string; text: string }> {
+	const copy = platformCopy(platform);
+	return [
+		{ title: "Ask in plain words", text: "Type what you need in the message box, or start from one of the suggestions under it." },
+		{
+			title: "Bring your files",
+			text: "Press + or drop files onto the window. It reads PDF, Word, Excel and PowerPoint files, and the text in images.",
+		},
+		{
+			title: "One folder to work in",
+			text: "The assistant reads and saves files only in the folder shown under the message box, and asks before replacing a file. Choose the folder there before you start a chat. To let it reach your other folders, turn on Full access in Settings.",
+		},
+		{ title: "Search the web, or not", text: `With Search on, it can look things up online. Turn it off and nothing leaves ${copy.device}.` },
+		{
+			title: "Your chats are kept",
+			text: "Each chat is saved in the sidebar. One chat can reply at a time; you can read the others while you wait.",
+		},
+		{
+			title: "Private, and worth checking",
+			text: `The model runs on ${copy.device}, with no account. It is a small model and can be wrong, so check what matters.`,
+		},
+	];
+}
 
 /** The help button at the foot of the sidebar, and the introduction it opens. */
-function HelpButton() {
+function HelpButton({ platform }: { platform: AppPlatform }) {
 	const [open, setOpen] = useState(false);
 	const root = useDismiss(open, setOpen);
+	const copy = platformCopy(platform);
 	return (
 		<>
 			<button
@@ -292,9 +309,9 @@ function HelpButton() {
 							<Logo className="mr-[0.35em]" />
 							Welcome to Inhouse
 						</h2>
-						<p className="mt-1.5 text-muted">An assistant for everyday office work that runs on your own Mac.</p>
+						<p className="mt-1.5 text-muted">An assistant for everyday office work that runs on {copy.yourDevice}.</p>
 						<dl className="mt-5 flex flex-col gap-3.5">
-							{HELP.map((entry) => (
+							{helpEntries(platform).map((entry) => (
 								<div key={entry.title}>
 									<dt className="font-semibold">{entry.title}</dt>
 									<dd className="text-[0.93rem] text-muted">{entry.text}</dd>
@@ -315,11 +332,33 @@ function HelpButton() {
 }
 
 /** One chat in the sidebar. A title too long for the row slides along while the pointer is on the row. */
-function ChatRow(props: { chat: ChatSummary; active: boolean; enabled: boolean; onOpen(chat: ChatSummary): void; onDelete(chat: ChatSummary): void }) {
+function ChatRow(props: {
+	chat: ChatSummary;
+	active: boolean;
+	enabled: boolean;
+	platform: AppPlatform;
+	onOpen(chat: ChatSummary): void;
+	onRename(chat: ChatSummary, title: string): void;
+	onDelete(chat: ChatSummary): void;
+}) {
 	const { chat, active } = props;
 	const title = useSlidingText<HTMLSpanElement>();
+	const [editing, setEditing] = useState(false);
+	const [draft, setDraft] = useState(chat.title);
+	const copy = platformCopy(props.platform);
+
+	const beginRename = () => {
+		setDraft(chat.title);
+		setEditing(true);
+	};
+	const commitRename = () => {
+		setEditing(false);
+		const trimmed = draft.trim();
+		if (trimmed && trimmed !== chat.title) props.onRename(chat, trimmed);
+	};
+
 	return (
-		// A fixed height keeps the row still when the delete button appears on hover.
+		// A fixed height keeps the row still when the action buttons appear on hover.
 		<li
 			className={cn("group flex h-9 items-center rounded-lg", active ? "bg-hover" : "hover:bg-hover")}
 			data-testid="chat-item"
@@ -328,35 +367,76 @@ function ChatRow(props: { chat: ChatSummary; active: boolean; enabled: boolean; 
 			onMouseEnter={title.start}
 			onMouseLeave={title.stop}
 		>
-			<button
-				type="button"
-				className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-left text-[0.92rem]"
-				data-testid="chat-open"
-				title={`${chat.title}\n${chat.cwd}`}
-				disabled={!props.enabled}
-				onClick={() => props.onOpen(chat)}
-			>
-				{chat.running ? (
-					<span role="img" aria-label="Working" className="flex" data-testid="running">
-						<Spinner className="size-3" />
-					</span>
-				) : (
-					chat.unread && <span role="img" aria-label="New reply" className="size-[7px] shrink-0 rounded-full bg-accent" data-testid="unread" />
-				)}
-				<span className="truncate" ref={title.ref}>
-					{chat.title}
-				</span>
-			</button>
-			<button
-				type="button"
-				className="hidden h-full shrink-0 items-center rounded-lg px-2.5 text-muted group-hover:flex hover:text-danger focus-visible:flex disabled:!hidden"
-				title="Move to Trash"
-				aria-label={`Delete chat: ${chat.title}`}
-				disabled={!props.enabled}
-				onClick={() => props.onDelete(chat)}
-			>
-				<CloseIcon />
-			</button>
+			{editing ? (
+				<form
+					className="flex h-full min-w-0 flex-1 items-center px-1.5"
+					onSubmit={(event) => {
+						event.preventDefault();
+						commitRename();
+					}}
+				>
+					<input
+						// biome-ignore lint/a11y/noAutofocus: focus immediately when user chooses to rename
+						autoFocus
+						className="h-7 min-w-0 flex-1 rounded-md border border-line bg-bg px-1.5 text-[0.9rem] text-fg outline-none focus:border-accent"
+						aria-label="Rename chat"
+						value={draft}
+						onChange={(event) => setDraft(event.target.value)}
+						onBlur={commitRename}
+						onKeyDown={(event) => {
+							if (event.key === "Escape") {
+								event.stopPropagation();
+								setEditing(false);
+							}
+						}}
+					/>
+				</form>
+			) : (
+				<>
+					<button
+						type="button"
+						className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-left text-[0.92rem]"
+						data-testid="chat-open"
+						title={`${chat.title}\n${chat.cwd}`}
+						disabled={!props.enabled}
+						onClick={() => props.onOpen(chat)}
+						onDoubleClick={() => {
+							if (props.enabled) beginRename();
+						}}
+					>
+						{chat.running ? (
+							<span role="img" aria-label="Working" className="flex" data-testid="running">
+								<Spinner className="size-3" />
+							</span>
+						) : (
+							chat.unread && <span role="img" aria-label="New reply" className="size-[7px] shrink-0 rounded-full bg-accent" data-testid="unread" />
+						)}
+						<span className="truncate" ref={title.ref}>
+							{chat.title}
+						</span>
+					</button>
+					<button
+						type="button"
+						className="hidden h-full shrink-0 items-center rounded-lg px-1.5 text-muted group-hover:flex hover:text-fg focus-visible:flex disabled:!hidden"
+						title="Rename chat"
+						aria-label={`Rename chat: ${chat.title}`}
+						disabled={!props.enabled}
+						onClick={beginRename}
+					>
+						<PencilIcon />
+					</button>
+					<button
+						type="button"
+						className="hidden h-full shrink-0 items-center rounded-lg px-2 text-muted group-hover:flex hover:text-danger focus-visible:flex disabled:!hidden"
+						title={`Move to ${copy.trash}`}
+						aria-label={`Delete chat: ${chat.title}`}
+						disabled={!props.enabled}
+						onClick={() => props.onDelete(chat)}
+					>
+						<CloseIcon />
+					</button>
+				</>
+			)}
 		</li>
 	);
 }
@@ -369,14 +449,21 @@ export function Sidebar(props: {
 	enabled: boolean;
 	theme: Theme;
 	fullAccess: boolean;
+	platform: AppPlatform;
 	/** The window fills the screen, so no room is needed for the macOS window buttons. */
 	fullscreen: boolean;
 	onToggle(): void;
 	onNew(): void;
 	onOpen(chat: ChatSummary): void;
+	onRename(chat: ChatSummary, title: string): void;
 	onDelete(chat: ChatSummary): void;
 }) {
-	const groups = groupByDay(props.chats);
+	const [query, setQuery] = useState("");
+	const needle = query.trim().toLowerCase();
+	const filtered = needle
+		? props.chats.filter((chat) => chat.title.toLowerCase().includes(needle) || chat.cwd.toLowerCase().includes(needle))
+		: props.chats;
+	const groups = groupByDay(filtered);
 	return (
 		<nav className="flex w-[264px] shrink-0 flex-col border-r border-line bg-sidebar" aria-label="Chats" data-testid="sidebar">
 			{/* Leaves room for the macOS window buttons and lets the window be dragged. */}
@@ -392,11 +479,39 @@ export function Sidebar(props: {
 				<Logo className="text-[1.45rem]" />
 				<span className="text-[1.2rem] font-semibold tracking-tight">Inhouse</span>
 			</div>
+			{props.chats.length > 0 && (
+				<div className="px-2.5 pt-2.5">
+					<div className="flex items-center gap-1.5 rounded-lg border border-line bg-bg/60 px-2 py-1 text-[0.85rem] text-muted focus-within:border-muted">
+						<SearchIcon />
+						<input
+							type="text"
+							className="min-w-0 flex-1 bg-transparent text-fg outline-none placeholder:text-muted"
+							placeholder="Search chats…"
+							aria-label="Search chats"
+							data-testid="chat-search"
+							value={query}
+							onChange={(event) => setQuery(event.target.value)}
+						/>
+						{query && (
+							<button
+								type="button"
+								className="grid size-4 place-items-center rounded text-muted hover:text-fg"
+								aria-label="Clear search"
+								onClick={() => setQuery("")}
+							>
+								<CloseIcon />
+							</button>
+						)}
+					</div>
+				</div>
+			)}
 			<div className="relative min-h-0 flex-1">
 			{/* Chats fade out as they scroll up under the name, as the conversation does at its edges. */}
 			<div className="pointer-events-none absolute top-0 right-2.5 left-0 z-[1] h-[18px] bg-linear-to-b from-sidebar/80 to-transparent" data-testid="sidebar-fade" />
 			<div className="h-full overflow-y-auto px-2 pt-[18px] pb-4">
-				{groups.length === 0 && <p className="px-2 py-1 text-[0.87rem] text-muted">Your chats will appear here.</p>}
+				{groups.length === 0 && (
+					<p className="px-2 py-1 text-[0.87rem] text-muted">{needle ? "No matching chats." : "Your chats will appear here."}</p>
+				)}
 				{groups.map((group) => (
 					<section className="mb-4" key={group.label}>
 						<h2 className="px-2 pb-1.5 text-[0.8rem] font-medium text-muted">{group.label}</h2>
@@ -406,7 +521,9 @@ export function Sidebar(props: {
 									chat={chat}
 									active={chat.key === props.activeKey}
 									enabled={props.enabled}
+									platform={props.platform}
 									onOpen={props.onOpen}
+									onRename={props.onRename}
 									onDelete={props.onDelete}
 									key={chat.key}
 								/>
@@ -417,8 +534,8 @@ export function Sidebar(props: {
 			</div>
 			</div>
 			<div className="relative flex shrink-0 items-center justify-end gap-1 border-t border-line px-2.5 py-2">
-				<HelpButton />
-				<SettingsMenu theme={props.theme} fullAccess={props.fullAccess} />
+				<HelpButton platform={props.platform} />
+				<SettingsMenu theme={props.theme} fullAccess={props.fullAccess} platform={props.platform} />
 			</div>
 		</nav>
 	);
@@ -454,9 +571,10 @@ function useMenuPlacement(open: boolean, root: { current: HTMLDivElement | null 
 	return { menu, placement };
 }
 
-export function ProjectPicker(props: { workspace: string; recent: string[]; disabled: boolean }) {
+export function ProjectPicker(props: { workspace: string; recent: string[]; disabled: boolean; platform: AppPlatform }) {
 	const [open, setOpen] = useState(false);
 	const root = useDismiss(open, setOpen);
+	const copy = platformCopy(props.platform);
 
 	const { menu, placement } = useMenuPlacement(open, root, props.recent.length);
 
@@ -508,7 +626,7 @@ export function ProjectPicker(props: { workspace: string; recent: string[]; disa
 						Choose another folder…
 					</button>
 					<button type="button" role="menuitem" className={menuItem} onClick={() => choose(() => window.desk.openWorkspace())}>
-						Show in Finder
+						Show in {copy.fileManager}
 					</button>
 				</div>
 			)}
@@ -518,14 +636,24 @@ export function ProjectPicker(props: { workspace: string; recent: string[]; disa
 
 /**
  * Under the message box: whether the model in use is the smart or the fast one,
- * which opens the list of models this Mac can run. Model names stay hidden.
- * With only one to offer it is a plain label.
+ * which opens the list of models this computer can run. When multiple choices
+ * share the same trait (e.g. two "Smart" models), the model's name is shown
+ * alongside it so the user can tell them apart.
  */
-export function ModelPicker(props: { label: string; description: string; current: string; disabled: boolean; onChoose(id: string): void }) {
+export function ModelPicker(props: {
+	label: string;
+	name: string;
+	description: string;
+	current: string;
+	disabled: boolean;
+	platform: AppPlatform;
+	onChoose(id: string): void;
+}) {
 	const [open, setOpen] = useState(false);
 	const [models, setModels] = useState<ModelChoice[]>([]);
 	const root = useDismiss(open, setOpen);
 	const { menu, placement } = useMenuPlacement(open, root, models.length);
+	const copy = platformCopy(props.platform);
 
 	// Asked again each time the menu opens: a model may have been downloaded since.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: opening the menu or switching models is what asks again
@@ -539,9 +667,13 @@ export function ModelPicker(props: { label: string; description: string; current
 		};
 	}, [open, props.current]);
 
+	const traitCounts = new Map<string, number>();
+	for (const model of models) traitCounts.set(model.trait, (traitCounts.get(model.trait) ?? 0) + 1);
+	const displayLabel = (trait: string, name: string) => ((traitCounts.get(trait) ?? 0) > 1 && name ? `${trait} · ${name}` : trait);
+
 	if (models.length < 2) {
 		return (
-			<span className="truncate px-2" title={props.description ? `${props.description} Runs on your Mac.` : "Runs on your Mac"}>
+			<span className="truncate px-2" title={props.description ? `${props.description} Runs on ${copy.yourDevice}.` : `Runs on ${copy.yourDevice}`}>
 				{props.label}
 			</span>
 		);
@@ -555,10 +687,10 @@ export function ModelPicker(props: { label: string; description: string; current
 				aria-haspopup="menu"
 				aria-expanded={open}
 				disabled={props.disabled}
-				title={`${props.description} Runs on your Mac. Click to switch.`}
+				title={`${props.description} Runs on ${copy.yourDevice}. Click to switch.`}
 				onClick={() => setOpen((value) => !value)}
 			>
-				<span className="truncate">{props.label}</span>
+				<span className="truncate">{displayLabel(props.label, props.name)}</span>
 				<ChevronIcon />
 			</button>
 			{open && (
@@ -572,7 +704,7 @@ export function ModelPicker(props: { label: string; description: string; current
 					data-testid="model-menu"
 					ref={menu}
 				>
-					<p className="px-2 pt-1 pb-1.5 text-[0.78rem] text-muted">These run on this Mac. Switching takes a few seconds.</p>
+					<p className="px-2 pt-1 pb-1.5 text-[0.78rem] text-muted">These run on {copy.device}. Switching takes a few seconds.</p>
 					{models.map((model) => {
 						const active = model.id === props.current;
 						return (
@@ -588,7 +720,7 @@ export function ModelPicker(props: { label: string; description: string; current
 								}}
 							>
 								<span className="min-w-0 flex-1">
-									<span className="block truncate">{model.trait}</span>
+									<span className="block truncate">{displayLabel(model.trait, model.name)}</span>
 									<span className="block text-[0.78rem] text-muted">
 										{[model.description, !model.installed && `${formatBytes(model.downloadBytes)} download`].filter(Boolean).join(" · ")}
 									</span>

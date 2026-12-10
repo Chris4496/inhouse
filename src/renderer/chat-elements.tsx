@@ -1,4 +1,6 @@
 import { type ReactNode, useState } from "react";
+import type { AppPlatform } from "../shared/types.ts";
+import { platformCopy } from "./platform.ts";
 import type { Item } from "./state.ts";
 import { chip, cn, linkButton } from "./ui.ts";
 
@@ -20,7 +22,7 @@ export function UserMessageBubble({ text, files }: { text: string; files: readon
 }
 
 export function fileName(path: string): string {
-	return path.split("/").filter(Boolean).pop() ?? path;
+	return path.split(/[/\\]/).filter(Boolean).pop() ?? path;
 }
 
 export function Spinner({ className = "size-3.5" }: { className?: string }) {
@@ -91,12 +93,17 @@ const TOOL_VERBS: Record<string, [running: string, done: string, failed: string]
 	find: ["Finding", "Found", "Couldn’t find"],
 	ls: ["Listing", "Listed", "Couldn’t list"],
 	delete: ["Deleting", "Moved to the Trash:", "Didn’t delete"],
+	calculate: ["Calculating", "Calculated", "Couldn’t calculate"],
 	ask: ["Waiting for your answer", "Asked you", "Couldn’t ask you"],
 };
 
-function toolLabel(item: ToolItem): { verb: string; subject: string } {
+function toolLabel(item: ToolItem, platform: AppPlatform): { verb: string; subject: string } {
 	const path = typeof item.args.path === "string" ? item.args.path : "";
-	const verbs = TOOL_VERBS[item.name] ?? [item.name, item.name, `Couldn’t run ${item.name}`];
+	const trash = platformCopy(platform).trash;
+	const verbs =
+		item.name === "delete"
+			? (["Deleting", `Moved to the ${trash}:`, "Didn’t delete"] as const)
+			: (TOOL_VERBS[item.name] ?? [item.name, item.name, `Couldn’t run ${item.name}`]);
 	const verb = verbs[item.status === "running" ? 0 : item.status === "done" ? 1 : 2];
 	switch (item.name) {
 		case "read":
@@ -109,6 +116,8 @@ function toolLabel(item: ToolItem): { verb: string; subject: string } {
 			return { verb, subject: `files matching ${String(item.args.pattern ?? "")}` };
 		case "ls":
 			return { verb, subject: path ? fileName(path) : "the folder" };
+		case "calculate":
+			return { verb, subject: String(item.args.expression ?? "") };
 		case "ask":
 			return { verb, subject: "" };
 		default:
@@ -126,21 +135,36 @@ function failureNote(item: ToolItem): string | undefined {
 	return note.length > 200 ? `${note.slice(0, 200)}…` : note;
 }
 
+function isAbsoluteOrHomePath(path: string): boolean {
+	return (
+		path.startsWith("/") ||
+		path.startsWith("\\\\") ||
+		/^[a-zA-Z]:[/\\]/.test(path) ||
+		path === "~" ||
+		path.startsWith("~/") ||
+		path.startsWith("~\\")
+	);
+}
+
 export function ToolRow({
 	item,
 	workspace = "",
+	platform = "mac",
 	onOpenFile,
 }: {
 	item: ToolItem;
 	workspace?: string;
+	platform?: AppPlatform;
 	onOpenFile?: (path: string) => void;
 }) {
-	const { verb, subject } = toolLabel(item);
+	const { verb, subject } = toolLabel(item, platform);
 	const path = typeof item.args.path === "string" ? item.args.path : "";
 	const saved = item.name === "write" && item.status === "done" && path;
 	// As pi reads it: a leading @ is dropped, and ~ (the home folder) is left for the app to expand.
 	const typed = path.replace(/^@/, "");
-	const absolute = typed.startsWith("/") || typed === "~" || typed.startsWith("~/") ? typed : `${workspace}/${typed}`;
+	const sep = workspace.includes("\\") ? "\\" : "/";
+	const base = workspace.replace(/[/\\]+$/, "");
+	const absolute = isAbsoluteOrHomePath(typed) ? typed : `${base}${sep}${typed}`;
 	return (
 		<div className="flex items-baseline gap-2 text-[0.9rem] text-muted" data-status={item.status}>
 			<span className={cn("w-4 shrink-0 text-center", item.status === "error" ? "font-bold text-danger" : "text-accent")} aria-hidden="true">

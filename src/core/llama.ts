@@ -54,25 +54,53 @@ function tailOf(file: string, lines: number): string {
 	}
 }
 
+function isProcessAlive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "EPERM";
+	}
+}
+
 /**
  * Stops a llama-server left behind by a previous run that did not shut down
- * cleanly. The pid is only signalled if it still belongs to llama-server.
+ * cleanly. The pid is only signalled if it still belongs to llama-server, and
+ * we wait briefly for it to exit so its memory is released before a new server starts.
  */
-export function stopStaleServer(pidFile: string): void {
+export async function stopStaleServer(pidFile: string): Promise<void> {
 	if (!existsSync(pidFile)) return;
 	try {
 		const { pid, binary } = JSON.parse(readFileSync(pidFile, "utf8")) as { pid: number; binary: string };
 		if (Number.isInteger(pid) && pid > 0) {
+			let signalled = false;
 			if (process.platform === "win32") {
 				const ps = spawnSync(
 					"powershell.exe",
 					["-NoProfile", "-NonInteractive", "-Command", `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').ExecutablePath`],
 					{ encoding: "utf8" },
 				);
-				if (ps.status === 0 && ps.stdout.trim().toLowerCase() === binary.toLowerCase()) process.kill(pid);
+				if (ps.status === 0 && ps.stdout.trim().toLowerCase() === binary.toLowerCase()) {
+					process.kill(pid);
+					signalled = true;
+				}
 			} else {
 				const ps = spawnSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8" });
-				if (ps.status === 0 && ps.stdout.includes(binary)) process.kill(pid, "SIGTERM");
+				if (ps.status === 0 && ps.stdout.includes(binary)) {
+					process.kill(pid, "SIGTERM");
+					signalled = true;
+				}
+			}
+			if (signalled) {
+				const deadline = Date.now() + 3_000;
+				while (isProcessAlive(pid) && Date.now() < deadline) await sleep(100);
+				if (isProcessAlive(pid)) {
+					try {
+						process.kill(pid, "SIGKILL");
+					} catch {
+						// Already exited.
+					}
+				}
 			}
 		}
 	} catch {

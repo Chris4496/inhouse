@@ -36,7 +36,8 @@ writeFileSync(join(home, "Documents", "report.txt"), "report");
 process.env.HOME = home;
 process.env.USERPROFILE = home;
 
-const ALL_TOOLS = ["read", "grep", "find", "ls", "write", "delete", "search", "ask"];
+const ALL_TOOLS = ["read", "grep", "find", "ls", "write", "delete", "search", "calculate", "ask"];
+const TRASH_NAME = process.platform === "win32" ? "Recycle Bin" : "Trash";
 const PROMPT = "You are Inhouse.\n\nTools:\n{{tools}}";
 
 function createHarness() {
@@ -167,7 +168,7 @@ const tests = {
 		assert.match((await guarded.call("delete", { path: "notes.txt" })).reason, /chose not to delete/);
 		guarded.state.confirmAnswer = true;
 		assert.equal(await guarded.call("delete", { path: "notes.txt" }), undefined);
-		assert.deepEqual(asked, ["Move notes.txt to the Trash?", "Move notes.txt to the Trash?"]);
+		assert.deepEqual(asked, [`Move notes.txt to the ${TRASH_NAME}?`, `Move notes.txt to the ${TRASH_NAME}?`]);
 		// Nothing there: no question; the tool itself reports it.
 		assert.equal(await guarded.call("delete", { path: "missing.txt" }), undefined);
 		assert.equal(asked.length, 2);
@@ -183,7 +184,7 @@ const tests = {
 			return true;
 		};
 		assert.equal(await guarded.call("delete", { path: join(workspace, "Screenshot 2025-12-14 at 10.00.05 PM.png") }), undefined);
-		assert.deepEqual(asked, [`Move ${onDisk} to the Trash?`]);
+		assert.deepEqual(asked, [`Move ${onDisk} to the ${TRASH_NAME}?`]);
 		rmSync(join(workspace, onDisk));
 	},
 	async "delete is held to the shared folder, and never takes a main folder"() {
@@ -307,37 +308,12 @@ const tests = {
 		guarded.state.entries.push({ type: "custom_message", customType: back.message.customType });
 		assert.equal(guarded.start().message, undefined);
 	},
-	async "collections limit tool exposure without granting access"() {
+	async "all tools are offered without collection restrictions, including calculate"() {
 		const guarded = createHarness();
-		const access = { roots: [workspace], files: [], web: true };
-		try {
-			setAccess({ ...access, collection: "documents" });
-			const { systemPrompt } = guarded.start();
-			assert.deepEqual(guarded.state.activeTools, ["read", "find", "write", "ask"]);
-			assert.match(systemPrompt, /- read:/);
-			assert.doesNotMatch(systemPrompt, /- (search|delete):/);
-			assert.match((await guarded.call("delete", { path: "notes.txt" })).reason, /not offered/);
-			assert.match((await guarded.call("read", { path: join(temp, "secret.txt") })).reason, /outside/);
-
-			setAccess({ ...access, collection: "research" });
-			guarded.start();
-			assert.deepEqual(guarded.state.activeTools, ["read", "search", "ask"]);
-			setAccess({ ...access, web: false, collection: "research" });
-			guarded.start();
-			assert.deepEqual(guarded.state.activeTools, ["read", "ask"]);
-			assert.equal((await guarded.call("search", { query: "example" })).block, true);
-
-			setAccess({ ...access, collection: "files" });
-			guarded.start();
-			assert.deepEqual(guarded.state.activeTools, ALL_TOOLS.filter((name) => name !== "search"));
-			assert.match((await guarded.call("delete", { path: "notes.txt" })).reason, /chose not to delete/);
-
-			setAccess(access);
-			guarded.start();
-			assert.deepEqual(guarded.state.activeTools, ALL_TOOLS);
-		} finally {
-			setAccess(access);
-		}
+		const { systemPrompt } = guarded.start();
+		assert.deepEqual(guarded.state.activeTools, ALL_TOOLS);
+		assert.match(systemPrompt, /- calculate:/);
+		assert.equal(await guarded.call("calculate", { expression: "2 + 2" }), undefined);
 	},
 	async "replacing a file needs the user's yes"() {
 		const guarded = createHarness();

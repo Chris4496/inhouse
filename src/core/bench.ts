@@ -12,7 +12,6 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir, totalmem } from "node:os";
 import { join, resolve } from "node:path";
-import { isToolCollection } from "../../agent/extensions/tool-catalog.ts";
 import type { AgentEvent } from "../shared/types.ts";
 import { getModel, modelChoices } from "./models.ts";
 import { Supervisor } from "./supervisor.ts";
@@ -78,9 +77,6 @@ const only = option("tasks")?.split(",");
 const tasks = suite.tasks.filter((task) => !only || only.includes(task.id));
 const runs = Math.max(1, Number(option("runs") ?? 1));
 const modelIds = option("models")?.split(",") ?? modelChoices(totalmem()).map((model) => model.id);
-const requestedCollection = option("collection") ?? "general";
-if (!isToolCollection(requestedCollection)) throw new Error(`Unknown tool collection: ${requestedCollection}`);
-const collection = requestedCollection;
 
 // Everything happens in a throwaway folder, with a home folder of its own so
 // that the delete task fills a pretend Trash instead of the real one. The
@@ -89,8 +85,14 @@ const root = realpathSync(mkdtempSync(join(tmpdir(), "inhouse-bench-")));
 const workspace = join(root, "workspace");
 const realHome = homedir();
 process.env.HF_HUB_CACHE ??= join(process.env.HF_HOME ?? join(realHome, ".cache", "huggingface"), "hub");
-const appModels = join(realHome, "Library", "Application Support", "Inhouse", "models");
+const appModels =
+	process.platform === "win32"
+		? join(process.env.APPDATA ?? join(realHome, "AppData", "Roaming"), "Inhouse", "models")
+		: process.platform === "darwin"
+			? join(realHome, "Library", "Application Support", "Inhouse", "models")
+			: join(process.env.XDG_CONFIG_HOME ?? join(realHome, ".config"), "Inhouse", "models");
 process.env.HOME = join(root, "home");
+if (process.platform === "win32") process.env.USERPROFILE = join(root, "home");
 mkdirSync(join(root, "home", ".Trash"), { recursive: true });
 
 function resetWorkspace(): void {
@@ -216,7 +218,7 @@ async function benchModel(id: string): Promise<ModelResult> {
 						clearTimeout(timer);
 						done(started);
 					};
-					supervisor.prompt(chatId, task.prompt, (task.attach ?? []).map((file) => join(workspace, file)), collection).catch(fail);
+					supervisor.prompt(chatId, task.prompt, (task.attach ?? []).map((file) => join(workspace, file))).catch(fail);
 				});
 				const seconds = (Date.now() - state.started) / 1000;
 				current = undefined;
@@ -258,7 +260,7 @@ const seconds = (value: number): string => `${value.toFixed(1)}s`;
 
 function report(results: ModelResult[]): string {
 	const ran = results.filter((result) => !result.skipped);
-	const lines = [`# Inhouse benchmark`, "", `${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC · ${collection} tools · ${tasks.length} tasks · ${runs} run${runs > 1 ? "s" : ""} each · ${Math.round(totalmem() / 1024 ** 3)} GB of memory`, ""];
+	const lines = [`# Inhouse benchmark`, "", `${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC · ${tasks.length} tasks · ${runs} run${runs > 1 ? "s" : ""} each · ${Math.round(totalmem() / 1024 ** 3)} GB of memory`, ""];
 	for (const result of results.filter((entry) => entry.skipped)) lines.push(`${result.name} was skipped: ${result.skipped}.`, "");
 
 	lines.push("## Summary", "", `| | ${ran.map((result) => result.name).join(" | ")} |`, `| --- | ${ran.map(() => "---").join(" | ")} |`);
@@ -321,7 +323,7 @@ async function main(): Promise<void> {
 	mkdirSync(out, { recursive: true });
 	const stamp = new Date().toISOString().slice(0, 19).replaceAll(":", "-");
 	writeFileSync(join(out, `${stamp}.md`), text);
-	writeFileSync(join(out, `${stamp}.json`), JSON.stringify({ collection, runs, results }, undefined, "\t"));
+	writeFileSync(join(out, `${stamp}.json`), JSON.stringify({ runs, results }, undefined, "\t"));
 	console.log(`\n${text}\nSaved to ${join(out, `${stamp}.md`)} (replies are in the .json next to it).`);
 }
 

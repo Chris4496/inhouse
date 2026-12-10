@@ -1,19 +1,19 @@
-// Text recognition for images, using the OCR engine built into Windows 10/11
-// (Windows.Media.Ocr.OcrEngine).
+// Text recognition for images and scanned PDFs, using the OCR and PDF APIs built into Windows 10/11
+// (Windows.Media.Ocr.OcrEngine and Windows.Data.Pdf.PdfDocument).
 //
 // pi's read tool runs `tesseract <image> stdout --psm 6` when the model
-// cannot see images. This program is installed under that name and accepts the
-// same arguments, so the tool works without bundling Tesseract and its language
-// data. Recognition runs on the device; nothing is sent anywhere.
+// cannot see images, and enhanced-read falls back to this for scanned PDFs
+// without an embedded text layer. Recognition runs on the device; nothing is sent anywhere.
 //
 // Compiled on Windows with .NET Framework 4.x csc.exe (C# 5 syntax).
-// Usage: tesseract <image> stdout [options ignored]
+// Usage: tesseract <image-or-pdf> stdout [options ignored]
 
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Threading;
+using Windows.Data.Pdf;
 using Windows.Foundation;
 using Windows.Graphics.Imaging;
 using Windows.Media.Ocr;
@@ -22,6 +22,8 @@ using Windows.Storage.Streams;
 
 internal static class OcrHelper
 {
+	private const uint MaxPdfPages = 50u;
+
 	private static int Fail(string message)
 	{
 		Console.Error.WriteLine("ocr: " + message);
@@ -38,6 +40,16 @@ internal static class OcrHelper
 		}
 	}
 
+	private static void AwaitAction(IAsyncAction action)
+	{
+		using (var done = new ManualResetEventSlim(false))
+		{
+			action.Completed = delegate { done.Set(); };
+			if (action.Status == AsyncStatus.Started) done.Wait();
+			action.GetResults();
+		}
+	}
+
 	private static OcrEngine CreateEngine()
 	{
 		OcrEngine engine = OcrEngine.TryCreateFromUserProfileLanguages();
@@ -48,6 +60,73 @@ internal static class OcrHelper
 			return OcrEngine.TryCreateFromLanguage(available[0]);
 		}
 		return null;
+	}
+
+	private static string RecognizeStream(OcrEngine engine, IRandomAccessStream stream)
+	{
+		BitmapDecoder decoder = Await(BitmapDecoder.CreateAsync(stream));
+		uint width = decoder.OrientedPixelWidth;
+		uint height = decoder.OrientedPixelHeight;
+		uint maxDim = OcrEngine.MaxImageDimension;
+		var transform = new BitmapTransform();
+		if (width > maxDim || height > maxDim)
+		{
+			double scale = Math.Min((double)maxDim / width, (double)maxDim / height);
+			transform.ScaledWidth = Math.Max(1u, (uint)(width * scale));
+			transform.ScaledHeight = Math.Max(1u, (uint)(height * scale));
+		}
+
+		using (SoftwareBitmap bitmap = Await(decoder.GetSoftwareBitmapAsync(
+			BitmapPixelFormat.Bgra8,
+			BitmapAlphaMode.Premultiplied,
+			transform,
+			ExifOrientationMode.RespectExifOrientation,
+			ColorManagementMode.DoNotColorManage)))
+		{
+			OcrResult result = Await(engine.RecognizeAsync(bitmap));
+			var lines = new List<string>();
+			foreach (OcrLine line in result.Lines)
+			{
+				if (!string.IsNullOrWhiteSpace(line.Text))
+				{
+					lines.Add(line.Text);
+				}
+			}
+			return string.Join("\n", lines.ToArray());
+		}
+	}
+
+	private static string RecognizePdf(OcrEngine engine, StorageFile file)
+	{
+		PdfDocument pdf = Await(PdfDocument.LoadFromFileAsync(file));
+		uint count = Math.Min(pdf.PageCount, MaxPdfPages);
+		uint maxDim = OcrEngine.MaxImageDimension;
+		var sections = new List<string>();
+		for (uint i = 0; i < count; i++)
+		{
+			using (PdfPage page = pdf.GetPage(i))
+			using (var stream = new InMemoryRandomAccessStream())
+			{
+				double scale = 2.0;
+				double maxSide = Math.Max(page.Size.Width, page.Size.Height);
+				if (maxSide * scale > maxDim) scale = maxDim / maxSide;
+				var options = new PdfPageRenderOptions();
+				options.DestinationWidth = Math.Max(1u, (uint)(page.Size.Width * scale));
+				options.DestinationHeight = Math.Max(1u, (uint)(page.Size.Height * scale));
+				AwaitAction(page.RenderToStreamAsync(stream, options));
+				stream.Seek(0);
+				string text = RecognizeStream(engine, stream).Trim();
+				if (text.Length > 0)
+				{
+					sections.Add("## Page " + (i + 1) + "\n" + text);
+				}
+			}
+		}
+		if (pdf.PageCount > MaxPdfPages)
+		{
+			sections.Add("[OCR stopped at page " + MaxPdfPages + " of " + pdf.PageCount + ".]");
+		}
+		return string.Join("\n\n", sections.ToArray());
 	}
 
 	public static int Main(string[] args)
@@ -97,37 +176,15 @@ internal static class OcrHelper
 		try
 		{
 			StorageFile file = Await(StorageFile.GetFileFromPathAsync(fullPath));
-			using (IRandomAccessStream stream = Await(file.OpenAsync(FileAccessMode.Read)))
+			if (fullPath.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
 			{
-				BitmapDecoder decoder = Await(BitmapDecoder.CreateAsync(stream));
-				uint width = decoder.OrientedPixelWidth;
-				uint height = decoder.OrientedPixelHeight;
-				uint maxDim = OcrEngine.MaxImageDimension;
-				var transform = new BitmapTransform();
-				if (width > maxDim || height > maxDim)
+				Console.WriteLine(RecognizePdf(engine, file));
+			}
+			else
+			{
+				using (IRandomAccessStream stream = Await(file.OpenAsync(FileAccessMode.Read)))
 				{
-					double scale = Math.Min((double)maxDim / width, (double)maxDim / height);
-					transform.ScaledWidth = Math.Max(1u, (uint)(width * scale));
-					transform.ScaledHeight = Math.Max(1u, (uint)(height * scale));
-				}
-
-				using (SoftwareBitmap bitmap = Await(decoder.GetSoftwareBitmapAsync(
-					BitmapPixelFormat.Bgra8,
-					BitmapAlphaMode.Premultiplied,
-					transform,
-					ExifOrientationMode.RespectExifOrientation,
-					ColorManagementMode.DoNotColorManage)))
-				{
-					OcrResult result = Await(engine.RecognizeAsync(bitmap));
-					var lines = new List<string>();
-					foreach (OcrLine line in result.Lines)
-					{
-						if (!string.IsNullOrWhiteSpace(line.Text))
-						{
-							lines.Add(line.Text);
-						}
-					}
-					Console.WriteLine(string.Join("\n", lines.ToArray()));
+					Console.WriteLine(RecognizeStream(engine, stream));
 				}
 			}
 			return 0;

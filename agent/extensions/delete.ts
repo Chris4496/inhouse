@@ -76,13 +76,14 @@ const deleteTool = defineTool({
 		// The guard reads the path the same way, so this is the item the user said yes to.
 		const path = resolveToolPath(params.path, ctx.cwd);
 		if (!existsSync(path)) throw new Error(`There is nothing at "${params.path}" to delete. List the folder to check the name.`);
+		const trash = process.platform === "win32" ? "Recycle Bin" : "Trash";
 		try {
 			await moveToTrash(path, signal);
 		} catch (error) {
-			throw new Error(`"${basename(path)}" could not be moved to the Trash: ${error instanceof Error ? error.message : String(error)}`);
+			throw new Error(`"${basename(path)}" could not be moved to the ${trash}: ${error instanceof Error ? error.message : String(error)}`);
 		}
 		return {
-			content: [{ type: "text" as const, text: `Moved "${basename(path)}" from ${dirname(path)} to the Trash. The user can restore it from there.` }],
+			content: [{ type: "text" as const, text: `Moved "${basename(path)}" from ${dirname(path)} to the ${trash}. The user can restore it from there.` }],
 			details: {},
 		};
 	},

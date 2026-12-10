@@ -10,13 +10,16 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { evaluateExpression, formatResult } from "../agent/extensions/math.ts";
 import { isPrivateAddress, isPrivateHost } from "../agent/extensions/net-address.ts";
+import { protectedFromFullAccess } from "../agent/extensions/protect.ts";
+import { writeFileAtomic } from "../src/core/files.ts";
 import { ANSWER_NOW_PROMPT } from "../src/shared/attachments.ts";
 import { downloadWeightFile, partialWeightBytes } from "../src/core/models.ts";
-import { readAttachmentGrants, readMessages, removeAttachmentGrants, writeAttachmentGrants } from "../src/core/sessions.ts";
+import { chatTitle, readAttachmentGrants, readMessages, removeAttachmentGrants, writeAttachmentGrants } from "../src/core/sessions.ts";
 import { chatReducer, chatsReducer, initialChat } from "../src/renderer/state.ts";
 
 const temp = mkdtempSync(join(tmpdir(), "inhouse-core-"));
@@ -169,6 +172,57 @@ const tests = {
 		}
 		for (const host of ["localhost", "app.localhost", "printer.local", "nas.lan", "box.home.arpa", "[::1]"]) assert.equal(isPrivateHost(host), true, host);
 		assert.equal(isPrivateHost("example.com"), false);
+	},
+	"math evaluator handles arithmetic, aggregations, and errors"() {
+		assert.equal(formatResult(evaluateExpression("3 * 37.5")), "112.5");
+		assert.equal(formatResult(evaluateExpression("0.1 + 0.2")), "0.3");
+		assert.equal(formatResult(evaluateExpression("sum(1284.50, 9730, 412.75)")), "11427.25");
+		assert.equal(formatResult(evaluateExpression("round(avg(10, 20, 35), 2)")), "21.67");
+		assert.equal(formatResult(evaluateExpression("2 ^ 3 ^ 2")), "512");
+		assert.equal(formatResult(evaluateExpression("min(5, -2, 8) + max(1, 4)")), "2");
+		assert.throws(() => evaluateExpression("1 / 0"), /Division by zero/);
+		assert.throws(() => evaluateExpression("process.exit(1)"), /Unknown identifier|Unexpected/);
+	},
+	"chatTitle handles both Unix and Windows file paths"() {
+		assert.equal(chatTitle("", ["/Users/chris/Documents/report.pdf"]), "report.pdf");
+		assert.equal(chatTitle("", ["C:\\Users\\chris\\Documents\\budget.xlsx"]), "budget.xlsx");
+		assert.equal(chatTitle("  First line\nSecond line", []), "First line");
+	},
+	"full access protection allows cloud drives and external volumes while blocking secrets"() {
+		const home = homedir();
+		assert.equal(protectedFromFullAccess(join(home, "Library", "Mobile Documents", "notes.md"), true), undefined);
+		assert.equal(protectedFromFullAccess(join(home, "Library", "CloudStorage", "Dropbox", "a.txt"), true), undefined);
+		assert.equal(protectedFromFullAccess("/Volumes/Drive/report.md", true), undefined);
+		assert.ok(protectedFromFullAccess(join(home, "Library", "Keychains", "login.keychain"), true));
+		assert.ok(protectedFromFullAccess(join(home, ".ssh", "id_ed25519"), true));
+		assert.ok(protectedFromFullAccess(join(home, "Documents", ".env"), true));
+		assert.ok(protectedFromFullAccess(join(home, "Applications", "Tool.app", "Contents", "Info.plist"), true));
+	},
+	"writeFileAtomic writes and replaces cleanly"() {
+		const dir = join(temp, "atomic");
+		mkdirSync(dir, { recursive: true });
+		const target = join(dir, "state.json");
+		writeFileAtomic(target, '{"v":1}');
+		assert.equal(readFileSync(target, "utf8"), '{"v":1}');
+		writeFileAtomic(target, '{"v":2}');
+		assert.equal(readFileSync(target, "utf8"), '{"v":2}');
+	},
+	async "model downloads auto-retry transient network failures"() {
+		const file = { file: "retry-model.gguf", size: 6, sha256: createHash("sha256").update("abcdef").digest("hex") };
+		const originalFetch = globalThis.fetch;
+		let attempts = 0;
+		try {
+			globalThis.fetch = async () => {
+				attempts++;
+				if (attempts === 1) throw new TypeError("fetch failed");
+				return new Response("abcdef", { status: 200 });
+			};
+			const saved = await downloadWeightFile(file, temp, new AbortController().signal, () => {}, () => {});
+			assert.equal(attempts, 2);
+			assert.equal(readFileSync(saved, "utf8"), "abcdef");
+		} finally {
+			globalThis.fetch = originalFetch;
+		}
 	},
 };
 

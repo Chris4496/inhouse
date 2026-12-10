@@ -35,7 +35,6 @@ import { extname, join } from "node:path";
 import {
 	type AgentToolResult,
 	type AgentToolUpdateCallback,
-	createLsToolDefinition,
 	createReadToolDefinition,
 	type ExtensionAPI,
 	type ExtensionContext,
@@ -48,6 +47,7 @@ import { isRefusedAddress, safeFetch } from "./safe-fetch.ts";
 import { Defuddle } from "defuddle/node";
 import { Type } from "typebox";
 import { detectImageType, detectImageTypeOfFile } from "./image-type.ts";
+import { listDirectory } from "./list.ts";
 import { MAX_LIST_ENTRIES, normalizeToolPath, resolveToolPath } from "./paths.ts";
 import { fileRevision, ReadCache, type SourceText } from "./read-cache.ts";
 
@@ -59,8 +59,11 @@ const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_DOCUMENT_BYTES = 20 * 1024 * 1024;
 const READ_MAX_LINES = 200;
 const READ_MAX_BYTES = 8 * 1024;
+const READ_ALL_MAX_BYTES = 128 * 1024;
 const PASSAGE_LINES = 12;
 const WEB_CACHE_TTL_MS = 15 * 60_000;
+const WEB_USER_AGENT =
+	"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const MARKITDOWN_INSTALL = "pip install 'markitdown[pdf,docx,pptx,xlsx,xls,outlook]'";
 
 export interface EnhancedReadOptions {
@@ -478,9 +481,35 @@ function readTextWindow(text: string, { offset, limit, query: rawQuery, all }: R
 
 	const numberedContent = selectedLines.map((line, index) => `${startLineDisplay + index}│${line}`).join("\n");
 	if (all) {
+		if (Buffer.byteLength(numberedContent, "utf-8") <= READ_ALL_MAX_BYTES) {
+			return {
+				content: [{ type: "text", text: `${origin}${origin ? "\n" : ""}${numberedContent}\n\n[Showing lines 1-${totalFileLines} of ${totalFileLines}.]` }],
+				details: undefined,
+			};
+		}
+		let allTruncation = truncateHead(numberedContent, { maxLines: Number.MAX_SAFE_INTEGER, maxBytes: READ_ALL_MAX_BYTES });
+		let displayed = allTruncation.content;
+		if (allTruncation.firstLineExceedsLimit) {
+			const prefix = "1│";
+			const marker = "… [line truncated]";
+			const available = Math.max(0, READ_ALL_MAX_BYTES - Buffer.byteLength(prefix + marker, "utf-8"));
+			displayed = `${prefix}${truncateStartToBytes(allLines[0] ?? "", available)}${marker}`;
+			allTruncation = {
+				...allTruncation,
+				content: displayed,
+				outputLines: 1,
+				outputBytes: Buffer.byteLength(displayed, "utf-8"),
+			};
+		}
+		const endLine = allTruncation.outputLines;
 		return {
-			content: [{ type: "text", text: `${origin}${origin ? "\n" : ""}${numberedContent}\n\n[Showing lines 1-${totalFileLines} of ${totalFileLines}.]` }],
-			details: undefined,
+			content: [
+				{
+					type: "text",
+					text: `${origin}${origin ? "\n" : ""}${displayed}\n\n[Truncated at ${READ_ALL_MAX_BYTES / 1024}KB to fit context. Showing lines 1-${endLine} of ${totalFileLines}. Use query to search or offset=${endLine + 1} to continue.]`,
+				},
+			],
+			details: { truncation: allTruncation },
 		};
 	}
 	let truncation = truncateHead(numberedContent, { maxLines: READ_MAX_LINES, maxBytes: READ_MAX_BYTES });
@@ -588,14 +617,27 @@ async function convertDocument(
 
 	const tempDir = await mkdtemp(join(tmpdir(), "pi-enhanced-read-"));
 	const outputFile = join(tempDir, "content.md");
+	const isPdf = extname(inputPath).toLowerCase() === ".pdf";
 	try {
-		await runMarkitdown(command, inputPath, outputFile, signal);
-		const outputInfo = await stat(outputFile).catch(() => undefined);
-		if (!outputInfo || outputInfo.size === 0) {
+		let extracted = "";
+		try {
+			await runMarkitdown(command, inputPath, outputFile, signal);
+			const outputInfo = await stat(outputFile).catch(() => undefined);
+			if (outputInfo && outputInfo.size > MAX_DOCUMENT_BYTES) throw new Error("Extracted document text exceeds 20MB");
+			if (outputInfo && outputInfo.size > 0) {
+				extracted = await readFile(outputFile, { encoding: "utf8", signal });
+			}
+		} catch (error) {
+			if (!isPdf || signal?.aborted) throw error;
+		}
+		if (!extracted.trim() && isPdf) {
+			const ocr = await runTesseract(inputPath, signal);
+			if (ocr) return `${ocr}\n`;
+		}
+		if (!extracted.trim()) {
 			throw new Error("markitdown produced no output");
 		}
-		if (outputInfo.size > MAX_DOCUMENT_BYTES) throw new Error("Extracted document text exceeds 20MB");
-		return await readFile(outputFile, { encoding: "utf8", signal });
+		return extracted;
 	} finally {
 		await rm(tempDir, { recursive: true, force: true });
 	}
@@ -618,6 +660,10 @@ async function convertImage(
 		throw new Error("Document exceeds 20MB limit for conversion");
 	}
 
+	// Run native on-device OCR directly first to avoid paying Python/markitdown startup on every image.
+	const ocr = await runTesseract(inputPath, signal);
+	if (ocr) return `${ocr}\n`;
+
 	const tempDir = await mkdtemp(join(tmpdir(), "pi-enhanced-read-"));
 	const outputFile = join(tempDir, "content.md");
 	try {
@@ -635,10 +681,7 @@ async function convertImage(
 			if (signal?.aborted) throw error;
 			markdown = "";
 		}
-
-		const ocr = await runTesseract(inputPath, signal);
-		const parts = [ocr, markdown].filter((part) => part.length > 0);
-		return parts.length > 0 ? `${parts.join("\n\n")}\n` : NON_VISION_IMAGE_FALLBACK;
+		return markdown ? `${markdown}\n` : NON_VISION_IMAGE_FALLBACK;
 	} finally {
 		await rm(tempDir, { recursive: true, force: true });
 	}
@@ -714,7 +757,7 @@ async function readHttpUrl(
 			headers: {
 				Accept:
 					"text/html,application/xhtml+xml,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/json,text/plain,image/*,*/*;q=0.8",
-				"User-Agent": "pi-coding-agent-enhanced-read",
+				"User-Agent": WEB_USER_AGENT,
 			},
 		});
 	} catch (error) {
@@ -758,7 +801,7 @@ async function readHttpUrl(
 }
 
 export function createEnhancedReadExtension(options: EnhancedReadOptions = {}) {
-	let commandPromise: Promise<string> | undefined;
+	let commandPromise: Promise<MarkitdownInvocation> | undefined;
 	const getMarkitdownCommand: MarkitdownCommand = (signal, onInstall) => {
 		if (!commandPromise) {
 			commandPromise = resolveMarkitdownCommand(options, signal, onInstall).catch((error) => {
@@ -836,13 +879,15 @@ export function createEnhancedReadExtension(options: EnhancedReadOptions = {}) {
 				} catch (error) {
 					if (!isDirectoryReadError(error)) throw error;
 					if (params.query) throw new Error("Pass a file path to search its text. Use read without query to list a folder.");
-					return createLsToolDefinition(ctx.cwd).execute(
-						toolCallId,
-						{ path: absolutePath, limit: Math.min(params.limit ?? MAX_LIST_ENTRIES, MAX_LIST_ENTRIES) },
-						signal,
-						onUpdate,
-						ctx,
-					);
+					return {
+						content: [
+							{
+								type: "text" as const,
+								text: listDirectory(absolutePath, { limit: Math.min(params.limit ?? MAX_LIST_ENTRIES, MAX_LIST_ENTRIES) }),
+							},
+						],
+						details: undefined,
+					};
 				}
 			},
 		});

@@ -2,9 +2,10 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join } from "node:path";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerSaveBlocker, shell } from "electron";
-import { isToolCollection } from "../../agent/extensions/tool-catalog.ts";
 import { Supervisor } from "../core/supervisor.ts";
-import type { DialogResponse, Theme } from "../shared/types.ts";
+import type { AppPlatform, DialogResponse, Theme } from "../shared/types.ts";
+
+const PLATFORM: AppPlatform = process.platform === "darwin" ? "mac" : process.platform === "win32" ? "windows" : "linux";
 
 const SMOKE = Boolean(process.env.INHOUSE_SMOKE);
 const IS_MAC = process.platform === "darwin";
@@ -122,6 +123,7 @@ function registerIpc(desk: Supervisor): void {
 		settings: desk.settings,
 		chats: desk.chats(),
 		fullscreen: !IS_MAC || (window?.isFullScreen() ?? false),
+		platform: PLATFORM,
 	}));
 	ipcMain.handle("desk:download-model", () => void desk.downloadModel());
 	ipcMain.handle("desk:cancel-download", () => desk.cancelDownload());
@@ -132,13 +134,17 @@ function registerIpc(desk: Supervisor): void {
 	ipcMain.handle("desk:open-chat", (_event, key: unknown) => desk.openChat(String(key)));
 	ipcMain.handle("desk:preview-chat", (_event, key: unknown) => desk.previewChat(String(key)));
 	ipcMain.handle("desk:delete-chat", (_event, key: unknown) => desk.deleteChat(String(key)));
-	ipcMain.handle("desk:prompt", (_event, chatId: unknown, text: unknown, files: unknown, collection: unknown) => {
+	ipcMain.handle("desk:rename-chat", (_event, key: unknown, title: unknown) => {
+		if (typeof key !== "string" || typeof title !== "string") return;
+		desk.renameChat(key, title);
+	});
+	ipcMain.handle("desk:prompt", (_event, chatId: unknown, text: unknown, files: unknown) => {
 		if (typeof chatId !== "string" || typeof text !== "string" || !Array.isArray(files)) throw new Error("Invalid message.");
 		// Only files the user picked or dropped become readable, whatever the page sends.
 		const paths = files.filter(
 			(file): file is string => typeof file === "string" && offeredFiles.has(file) && existsSync(file) && statSync(file).isFile(),
 		);
-		return desk.prompt(chatId, text, paths, isToolCollection(collection) ? collection : "general");
+		return desk.prompt(chatId, text, paths);
 	});
 	ipcMain.handle("desk:stop", (_event, chatId: unknown) => desk.stopReply(String(chatId)));
 	ipcMain.handle("desk:answer-now", (_event, chatId: unknown) => desk.answerNow(String(chatId)));

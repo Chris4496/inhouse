@@ -54,6 +54,9 @@ jobs:
       - name: Build the runtime
         run: npm run bundle -- --only agent,python,bin
 
+      - name: Type-check extensions
+        run: npm run check:extensions
+
       - name: Guard tests
         run: npm run test:guard
 

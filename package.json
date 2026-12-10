@@ -11,6 +11,7 @@
 		"bundle": "node scripts/bundle-runtime.mjs",
 		"build": "node scripts/build.mjs",
 		"check": "tsc --noEmit",
+		"check:extensions": "tsc -p tsconfig.extensions.json --noEmit",
 		"lint": "biome lint",
 		"test:core": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/test-core.mjs",
 		"test:guard": "node scripts/test-guard.mjs",

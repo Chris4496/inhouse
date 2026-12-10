@@ -15,7 +15,7 @@
  * same thing again, so each request has a budget: after a few refusals the
  * tools are switched off and the model has to answer in words.
  *
- * The app writes the collection and current permissions to INHOUSE_ACCESS_FILE
+ * The app writes the current permissions to INHOUSE_ACCESS_FILE
  * before each request and when a setting changes. It is read on every tool call.
  */
 
@@ -97,7 +97,7 @@ export default function (pi: ExtensionAPI) {
 			seen = new Map();
 		}
 		const access = loadAccess();
-		const active = access.answerNow ? [] : toolsFor(access.collection, access.web);
+		const active = access.answerNow ? [] : toolsFor(access.web);
 		pi.setActiveTools(active.map((tool) => tool.name));
 		const descriptions = active.map((tool) => `- ${tool.name}: ${access.full ? tool.fullDescription ?? tool.description : tool.description}`);
 		if (!access.web) descriptions.push(SEARCH_OFF_LINE);
@@ -158,10 +158,7 @@ export default function (pi: ExtensionAPI) {
 		const tool = TOOL_CATALOG.find((entry) => entry.name === event.toolName);
 		if (!tool) return { block: true, reason: `The ${event.toolName} tool is not available.` };
 
-		if (access.collection !== "general" && !tool.collections.includes(access.collection)) {
-			return { block: true, reason: `The ${tool.name} tool is not offered for this request.` };
-		}
-		if (tool.access === "dialog") return undefined;
+		if (tool.access === "dialog" || tool.access === "local") return undefined;
 		const webOff: Refusal = { block: true, reason: "Web access is switched off. Tell the user they can turn it on in the app." };
 		if (tool.access === "web") return access.web ? undefined : webOff;
 
@@ -237,9 +234,10 @@ export default function (pi: ExtensionAPI) {
 				return { block: true, reason: `"${rawPath}" is a main folder and cannot be deleted. Delete the items inside it one at a time. Do not retry; tell the user.` };
 			}
 			if (!ctx.hasUI) return { block: true, reason: "The user cannot be asked right now, so nothing can be deleted." };
+			const trash = process.platform === "win32" ? "Recycle Bin" : "Trash";
 			const confirmed = await ctx.ui.confirm(
-				`Move ${basename(path)} to the Trash?`,
-				`${folder ? "This folder and everything in it" : "This file"} will be moved from ${dirname(path)} to the Trash.`,
+				`Move ${basename(path)} to the ${trash}?`,
+				`${folder ? "This folder and everything in it" : "This file"} will be moved from ${dirname(path)} to the ${trash}.`,
 				{ signal: ctx.signal },
 			);
 			if (!confirmed) return { block: true, reason: "The user chose not to delete it. Leave it where it is and do not ask again." };

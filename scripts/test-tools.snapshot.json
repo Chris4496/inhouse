@@ -203,7 +203,7 @@
 			"content": [
 				{
 					"type": "text",
-					"text": "a.txt\ninner/"
+					"text": "a.txt\ninner/\n\n[All 2 items, in name order. Name order is not date order: for the most recent items, call ls again with sort \"newest\".]"
 				}
 			]
 		},

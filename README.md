@@ -49,7 +49,7 @@ Only the 16 GB tier has been run so far.
 
 ## Chats and folders
 
-The document, research and file starters offer a smaller set of tools for the message they prepare. Search takes one query and returns links and snippets. The assistant can open a result with `read`. Messages typed from scratch get the general tool set. The same folder, attachment and Search permissions apply to every collection.
+The starters prepare prompts for common document, research, file, and drafting tasks. All available tools remain enabled for every message (subject to the Search toggle and folder/attachment permissions). Search takes one query and returns links and snippets; the assistant can open a result with `read`.
 
 Every conversation is a pi session file in the app's data directory. The sidebar lists them by day. A chat is first titled with the opening line of its first message; once the first reply is in, the model is asked for a short title (`src/core/titles.ts`), which replaces it and is kept in `titles.json`. That request goes straight to the model server, outside the chat, and is dropped if the user sends another message meanwhile. In the list, hovering a chat shows a button that moves it to the Trash. The sidebar can be hidden with the button at its top.
 
@@ -65,13 +65,13 @@ pi compacts a conversation when it nears the context window, between replies and
 
 The assistant can look up a heading or phrase in a document or web page and cite line numbers in the extracted text. While the chat's assistant is running, converted documents are reused until the source file changes. Retrieved web text is reused for up to 15 minutes.
 
-The catalog's smaller models cannot see images, so the read tool turns them into text first. pi's read tool runs a `tesseract` command for that; the app ships its own program under that name (`native/ocr.swift` using macOS Vision on macOS, `native/ocr.cs` using `Windows.Media.Ocr` on Windows). It recognises text on the device without bundling Tesseract or language data. Scanned PDFs without a text layer are not covered: only image files go through it.
+The catalog's smaller models cannot see images, so the read tool turns them into text first. pi's read tool runs a `tesseract` command for that; the app ships its own program under that name (`native/ocr.swift` using macOS Vision + PDFKit on macOS, `native/ocr.cs` using `Windows.Media.Ocr` + `Windows.Data.Pdf` on Windows). It recognises text on the device without bundling Tesseract or language data, and also serves as an automatic OCR fallback for scanned PDFs that have no embedded text layer.
 
 ## What the assistant can touch
 
 pi has no permission system, so `agent/extensions/guard.ts` is the boundary:
 
-- Tools are limited to `read`, `grep`, `find`, `ls`, `write`, `delete`, `search` and `ask`. There is no shell.
+- Tools are limited to `read`, `grep`, `find`, `ls`, `write`, `delete`, `search`, `calculate` and `ask`. There is no shell.
 - File tools work only inside the shared folder (default `~/Documents/Inhouse`) and on files the user attached.
 - Replacing an existing file asks the user first.
 - `delete` (`agent/extensions/delete.ts`) moves a file or folder to the Trash / Recycle Bin through the OS (`native/trash.swift` on macOS, `native/trash.cs` on Windows), and every delete asks the user first. The shared folder itself, the folders that hold it, the home folder and the folders directly in it cannot be deleted, and attached files can only be read.
