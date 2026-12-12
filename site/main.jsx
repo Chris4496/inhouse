@@ -1,29 +1,21 @@
-import React from 'react'
+import React, { useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { ArrowDown, ArrowUpRight, Download, FileText, Files, Globe, PenLine, LockKeyhole, Plus, Menu, X } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
+import '@fontsource-variable/dm-sans/index.css'
+import '@fontsource/instrument-serif/latin-400.css'
+import '@fontsource/instrument-serif/latin-400-italic.css'
 import { Steps, ToolRow, UserMessageBubble } from '../src/renderer/chat-elements.tsx'
 import icon from './assets/icon.png'
 import teamUpdate from './assets/team-update.txt?raw'
 import teamUpdateUrl from './assets/team-update.txt?url&no-inline'
 import './style.css'
 
-const fileTypes = [
-  { name: 'PDF', extension: 'PDF', color: 'pdf' },
-  { name: 'Word', extension: 'DOCX', color: 'word' },
-  { name: 'Excel', extension: 'XLSX', color: 'excel' },
-  { name: 'PowerPoint', extension: 'PPTX', color: 'powerpoint' }
-]
 const examples = [
   {
     id: 'files',
-    title: 'Ask about a file.',
-    description: 'Drop in a PDF, Word document, Excel spreadsheet or PowerPoint deck. Ask for a detail or a quick summary. Inhouse reads the file on your Mac.',
-    artwork: <ul className="file-types" aria-label="Supported document types">
-      {fileTypes.map(({ name, extension, color }) => <li key={name}>
-        <span className={`file-icon file-icon-${color}`} aria-hidden="true">{extension}</span>
-        <span>{name}</span>
-      </li>)}
-    </ul>,
+    title: 'Ask about a file',
+    description: 'Drop in a PDF, Word document, Excel spreadsheet or PowerPoint deck. Ask for a detail or a quick summary. Inhouse reads the file on your computer.',
     prompt: 'What time does the office close on Friday?',
     files: ['Office hours.pdf'],
     tools: [{ kind: 'tool', id: 'example-read', name: 'read', args: { path: 'Office hours.pdf' }, status: 'done' }],
@@ -31,9 +23,8 @@ const examples = [
   },
   {
     id: 'research',
-    title: 'Look something up.',
+    title: 'Search the web',
     description: 'Turn on Search to look up a topic or find an official guide. Inhouse gives you a short answer and links you can open to check the details.',
-    artwork: <div className="research-art" aria-hidden="true"><span className="research-icon" /></div>,
     prompt: 'Find Apple’s guide to sharing a calendar on a Mac.',
     files: [],
     tools: [{ kind: 'tool', id: 'example-search', name: 'search', args: { query: 'Apple Support share calendars on Mac' }, status: 'done' }],
@@ -42,13 +33,8 @@ const examples = [
   },
   {
     id: 'compare',
-    title: 'Spot what changed.',
-    description: 'Attach two versions of a document and ask what changed. Inhouse compares both files on your Mac and points out the differences.',
-    artwork: <div className="document-pair" aria-hidden="true">
-      <span className="file-icon file-icon-word">V1</span>
-      <span className="document-pair-arrow">→</span>
-      <span className="file-icon file-icon-word">V2</span>
-    </div>,
+    title: 'Compare versions',
+    description: 'Attach two versions of a document and ask what changed. Inhouse compares both files on your computer and points out the differences.',
     prompt: 'What changed between these two agendas?',
     files: ['Agenda v1.docx', 'Agenda v2.docx'],
     tools: [
@@ -59,13 +45,8 @@ const examples = [
   },
   {
     id: 'draft',
-    title: 'Save a draft from rough notes.',
+    title: 'Draft an update',
     description: 'Paste a few notes and ask Inhouse to write a short update. It can save the draft in the folder you choose so you can open it, review it, and send it yourself.',
-    artwork: <div className="document-pair" aria-hidden="true">
-      <span className="file-icon file-icon-notes">Notes</span>
-      <span className="document-pair-arrow">→</span>
-      <span className="file-icon file-icon-draft">TXT</span>
-    </div>,
     prompt: 'Write a short team update and save it in my folder.\nNotes: New starters arrive Monday. Clear the shared desks by Friday.',
     files: [],
     tools: [{ kind: 'tool', id: 'example-save', name: 'write', args: { path: 'team-update.txt' }, status: 'done' }],
@@ -73,21 +54,6 @@ const examples = [
     savedFileUrl: teamUpdateUrl
   }
 ]
-const questions = [
-  ['Will it work on my Mac?', 'Inhouse is for Macs with Apple Silicon. Open the Apple menu and choose About This Mac. Look for an Apple M-series chip.'],
-  ['Where do my documents go?', 'You choose the files or folder Inhouse can read. Its AI reads those documents and writes replies on your Mac. If it searches the web, the search query goes online. You can switch off Search in the message box.'],
-  ['What happens on the first launch?', 'Inhouse downloads the model that powers your assistant. Allow about 3–7 GB for the download. After that you can work with local documents offline, without an account.']
-]
-const github = 'https://github.com/Chris4496/inhouse'
-
-const exampleTextReveal = {
-  waiting: { opacity: 0.35, y: 16 },
-  visible: { opacity: 1, y: 0, transition: { duration: 0.55, ease: 'easeOut' } }
-}
-const exampleGraphicReveal = {
-  waiting: { opacity: 0.25, y: 24 },
-  visible: { opacity: 1, y: 0, transition: { delay: 0.1, duration: 0.6, ease: 'easeOut' } }
-}
 
 function ExampleConversation({ example }) {
   const { prompt, files, tools, reply, link, savedFileUrl } = example
@@ -117,59 +83,108 @@ function ExampleConversation({ example }) {
   )
 }
 
-function UseCases() {
+const github = 'https://github.com/Chris4496/inhouse'
+const questions = [
+  ['Will Inhouse run on my computer?', 'Inhouse supports Apple Silicon Macs and 64-bit Windows PCs (x64) with at least 8 GB of memory. On a Mac, check About This Mac for an Apple M-series chip.'],
+  ['How do I install it?', <>Choose the .dmg for Mac or the .exe for Windows on the <a href={github + '/releases'}>releases page</a>. These early installers are unsigned. Follow the <a href={github + '#install'}>installation guide</a> for your operating system.</>],
+  ['What happens the first time I open it?', 'Inhouse chooses a model based on your available memory and downloads it to your computer. Allow about 3–7 GB for the download. You can then work with local files offline.'],
+  ['Which files can I use?', 'Attach PDFs, Word documents, Excel spreadsheets, or PowerPoint presentations. Inhouse can also extract text from scanned pages and images on your computer.'],
+  ['Do I need an account?', 'No. You can start a chat without signing in or providing an API key.']
+]
+
+function Brand() {
+  return <a className="brand" href="#home"><img src={icon} alt="" width="38" height="38" />Inhouse</a>
+}
+
+function Header() {
+  const [open, setOpen] = useState(false)
+  return <header onKeyDown={event => {
+    if (event.key === 'Escape') setOpen(false)
+  }}>
+    <Brand />
+    <nav id="navigation" className={open ? 'open' : ''} onClick={() => setOpen(false)}>
+      <a href="#examples">Features</a>
+      <a href="#privacy">Privacy</a>
+      <a href="#questions">FAQ</a>
+    </nav>
+    <a className="github" href={github}>GitHub <ArrowUpRight size={17} /></a>
+    <button className="menu" aria-expanded={open} aria-controls="navigation" aria-label="Toggle navigation"
+      onClick={() => setOpen(!open)}>{open ? <X /> : <Menu />}</button>
+  </header>
+}
+
+function Hero() {
   const reduced = useReducedMotion()
-  const scrollReveal = {
-    initial: reduced ? false : 'waiting',
-    whileInView: reduced ? undefined : 'visible',
-    viewport: { once: true, amount: 0.25 }
-  }
-  return <section id="examples" aria-labelledby="uses-title" className="border-t border-ink/20 pt-12 pb-12 sm:pt-14 sm:pb-20">
-    <h2 id="uses-title" className="text-balance text-center font-display text-[clamp(2rem,4.6vw,3rem)] leading-tight tracking-tight">
-      <span className="use-case-highlight">Everyday work</span> you can do <em className="text-[#466047] whitespace-nowrap">on your Mac</em>
-    </h2>
-    <div className="mx-auto mt-16 max-w-6xl divide-y divide-ink/10 sm:mt-18">
-      {examples.map(example => (
-        <article key={example.id}
-          className="group grid items-center gap-7 py-14 first:pt-0 last:pb-0 md:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)] md:gap-12 md:py-20 md:even:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] lg:gap-22 lg:py-24">
-          <motion.div {...scrollReveal} variants={exampleTextReveal} className="md:col-start-2 md:row-start-1 md:group-even:col-start-1">
-            <h3 className="max-w-[22ch] text-balance font-display text-3xl leading-tight tracking-tight sm:text-4xl lg:text-5xl">{example.title}</h3>
-            <p className="mt-4 max-w-[43ch] leading-relaxed text-[#47564b] sm:text-lg">{example.description}</p>
-          </motion.div>
-          <motion.div {...scrollReveal} variants={exampleGraphicReveal} className={`example-stage example-stage-${example.id} md:col-start-1 md:row-start-1 md:group-even:col-start-2`}>
-            {example.artwork}
-            <div className="example-conversation-slot">
-              <ExampleConversation example={example} />
-              {/* The expanded copy reserves space at the current width. */}
-              <div className="invisible" inert>
-                <ExampleConversation example={example} />
-              </div>
-            </div>
-          </motion.div>
-        </article>
-      ))}
+  return <section id="home">
+    <Header />
+    <motion.div className="intro" initial={reduced ? false : { opacity: 0, y: 12 }}
+      animate={{ opacity: 1, y: 0 }} transition={{ duration: .65, ease: 'easeOut' }}>
+      <h1>Your private AI,<br /><em>right at home.</em></h1>
+      <p>Summarise documents, compare files and draft emails with an AI assistant that runs on your computer.</p>
+      <div className="actions">
+        <a className="pill primary" href={github + '/releases'}><Download size={19} />Download Inhouse</a>
+        <a className="pill secondary" href="#examples">See how it works <ArrowDown size={17} /></a>
+      </div>
+      <small>For macOS and Windows</small>
+    </motion.div>
+  </section>
+}
+
+const icons = { files: FileText, research: Globe, compare: Files, draft: PenLine }
+
+function UseCases() {
+  const [active, setActive] = useState(examples[0])
+  return <section className="wrap split" id="examples">
+    <div>
+      <h2>Everyday office work,<br /><em>in one chat.</em></h2>
+      {examples.map(example => {
+        const Icon = icons[example.id]
+        return <button key={example.id} className="choice" aria-pressed={active === example}
+          aria-controls="conversation" onClick={() => setActive(example)}>
+          <Icon size={21} />{example.title}
+        </button>
+      })}
+    </div>
+    <div id="conversation" aria-live="polite">
+      {/* Reserve the tallest expanded chat and caption at the current width. */}
+      {examples.map(example => <React.Fragment key={`measure-${example.id}`}>
+        <div className="invisible" inert>
+          <ExampleConversation example={example} />
+        </div>
+        <p className="invisible" inert>{example.description}</p>
+      </React.Fragment>)}
+      <ExampleConversation key={active.id} example={active} />
+      <p>{active.description}</p>
     </div>
   </section>
 }
 
 function App() {
-  return <div className="mx-auto max-w-7xl px-5 sm:px-10 lg:px-16">
-    <header className="flex items-center justify-between gap-3 pt-4 sm:pt-5">
-      <div className="flex items-center gap-2.5">
-        <img src={icon} width="36" height="36" alt="" />
-        <span className="font-display text-2xl tracking-tight">Inhouse</span>
-      </div>
-      <a href={`${github}/releases`} target="_blank" rel="noopener noreferrer"
-        className="my-1 mr-2 inline-flex min-h-11 items-center text-lg text-neutral-600 underline underline-offset-4 hover:text-neutral-800 sm:mr-4">
-        Download
-      </a>
-    </header>
-    <main><section className="hero text-center">
-      <div><h1 className="hero-title font-display">Your paperwork.<br/>Your <em>private assistant.</em></h1><p className="hero-copy mx-auto my-5 max-w-[50ch] leading-relaxed">Inhouse runs its AI on your Mac, so you can summarise notes, compare files and draft emails without uploading your documents. Just choose a file and ask.</p><a href={github} target="_blank" rel="noopener noreferrer" className="inline-flex rounded-full bg-[#e2eeac] px-6 py-3 font-semibold text-ink hover:bg-white">View on GitHub ↗</a><p className="mt-3 text-sm text-[#d3ddc9]">Early release for Apple Silicon Macs</p></div>
-      </section><UseCases/>
-      <section id="questions" className="grid gap-5 border-t border-ink/20 py-10 sm:py-14 md:grid-cols-[1fr_1.6fr]"><h2 className="font-display text-3xl tracking-tight">Before you begin</h2><div>{questions.map(([q,a]) => <details key={q} className="border-b border-ink/20"><summary className="cursor-pointer py-4 font-medium">{q}</summary><p className="max-w-prose pb-5">{a}</p></details>)}</div></section>
-    </main><footer className="flex justify-between border-t border-ink/20 py-6"><span className="font-display">Inhouse</span><a href={github} className="text-sm underline">Project on GitHub ↗</a></footer>
-  </div>
+  return <>
+    <main>
+      <Hero />
+      <UseCases />
+      <section id="privacy">
+        <LockKeyhole size={32} strokeWidth={1.5} />
+        <h2>Your files stay <em>in house.</em></h2>
+        <p>You choose the folder and attachments Inhouse can read. The AI runs locally, so you can work offline after the first download. Turn on Search to look something up online. Search queries go out to the web.</p>
+      </section>
+      <section className="wrap split" id="questions">
+        <h2>Before you begin</h2>
+        <div>{questions.map(([question, answer]) =>
+          <details key={question}>
+            <summary>{question}<Plus size={20} /></summary>
+            <p>{answer}</p>
+          </details>
+        )}</div>
+      </section>
+    </main>
+    <footer className="wrap">
+      <Brand />
+      <a href={github + '/releases'}>Download</a>
+      <a href={github}>GitHub ↗</a>
+    </footer>
+  </>
 }
 
-createRoot(document.getElementById('root')).render(<App/>)
+createRoot(document.getElementById('root')).render(<App />)
