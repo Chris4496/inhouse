@@ -1,5 +1,7 @@
 # Inhouse
 
+[Visit the Inhouse website](https://get-inhouse.netlify.app/)
+
 A desktop assistant for everyday office work that runs a small language model on your own computer. One install, no accounts, no API keys, no terminal.
 
 It reads documents (PDF, Word, Excel, PowerPoint), compares files, searches the web, and saves what it writes into a folder you choose.
