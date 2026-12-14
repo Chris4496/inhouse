@@ -1,6 +1,6 @@
 # Inhouse
 
-[Visit the Inhouse website](https://get-inhouse.netlify.app/)
+[Visit the Inhouse website](https://chris4496.github.io/inhouse/)
 
 A desktop assistant for everyday office work that runs a small language model on your own computer. One install, no accounts, no API keys, no terminal.
 
