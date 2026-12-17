@@ -1,3 +1,4 @@
+import { type ExtractedValue, extractedValues, extractionNote, passages } from "../../agent/extensions/documents/records.ts";
 import { isContinuePrompt, messageText, splitAttachments } from "../shared/attachments.ts";
 import type { AgentEvent, DialogRequest } from "../shared/types.ts";
 
@@ -20,8 +21,51 @@ export type Item =
 			/** When the message was written. */
 			time?: number;
 	  }
-	| { kind: "tool"; id: string; name: string; args: Record<string, unknown>; status: "running" | "done" | "error"; note?: string }
+	| ToolItem
 	| { kind: "notice"; id: string; tone: "info" | "error"; text: string };
+
+export interface ToolItem {
+	kind: "tool";
+	id: string;
+	name: string;
+	args: Record<string, unknown>;
+	status: "running" | "done" | "error" | "interrupted";
+	note?: string;
+	/** Only the excerpt actually returned to the model. No embedded image data. */
+	excerpt?: string;
+	verified?: boolean;
+	resolvedPath?: string;
+	warning?: string;
+	values?: ExtractedValue[];
+	calculation?: number;
+	verification?: string;
+}
+
+interface ToolResult {
+	content?: unknown;
+	details?: { verified?: boolean; path?: string; warning?: string; value?: number; values?: ExtractedValue[]; verification?: string };
+}
+
+function withResult(item: ToolItem, isError: unknown, result?: ToolResult): ToolItem {
+	if (isError === true) return { ...item, status: "error", note: messageText(result?.content) };
+	if (isError !== false || !result) return { ...item, status: "interrupted" };
+	const details = result.details;
+	const excerpt = item.name === "read" ? messageText(result.content) : undefined;
+	return {
+		...item, status: "done",
+		excerpt,
+		values: Array.isArray(details?.values) ? details.values : excerpt ? extractedValues(passages(excerpt)) : undefined,
+		calculation: typeof details?.value === "number" ? details.value : undefined,
+		verification: typeof details?.verification === "string" ? details.verification : undefined,
+		verified: details?.verified === true,
+		resolvedPath: typeof details?.path === "string" ? details.path : undefined,
+		warning: typeof details?.warning === "string" ? details.warning : excerpt ? extractionNote(excerpt) : undefined,
+	};
+}
+
+function finishSteps(items: Item[]): Item[] {
+	return items.map((item) => item.kind === "tool" && item.status === "running" ? { ...item, status: "interrupted" } : item);
+}
 
 export interface ChatState {
 	items: Item[];
@@ -32,12 +76,14 @@ export interface ChatState {
 	activity?: string;
 	/** Tokens the conversation takes up, as of the latest reply; unknown right after a tidy-up. */
 	context?: number;
+	before?: string;
 }
 
 export type ChatAction =
 	| { type: "reset" }
 	/** `shown` is what is already on screen for this chat; it stays when it matches the messages. */
-	| { type: "load"; messages: unknown[]; shown?: Item[] }
+	| { type: "load"; messages: unknown[]; shown?: Item[]; before?: string }
+	| { type: "prepend"; messages: unknown[]; before?: string; expected: string }
 	| { type: "user"; text: string; files: string[]; at: number }
 	| { type: "failed"; text: string }
 	| { type: "dialog-answered" }
@@ -117,7 +163,7 @@ function reduceAgentEvent(state: ChatState, event: AgentEvent, at: number): Chat
 		case "agent_start":
 			return { ...state, busy: true };
 		case "agent_settled":
-			return { ...state, busy: false, answeringNow: undefined, activity: undefined, dialog: undefined };
+			return { ...state, items: finishSteps(state.items), busy: false, answeringNow: undefined, activity: undefined, dialog: undefined };
 		case "desk_answer_now":
 			return { ...state, answeringNow: true, activity: "Answering with thinking off…", dialog: undefined };
 		case "desk_answer_now_failed":
@@ -198,16 +244,10 @@ function reduceAgentEvent(state: ChatState, event: AgentEvent, at: number): Chat
 				],
 			};
 		case "tool_execution_end": {
-			const result = event.result as { content?: Array<{ type: string; text?: string }> } | undefined;
-			const note = event.isError ? result?.content?.find((part) => part.type === "text")?.text : undefined;
-			return {
-				...state,
-				items: state.items.map((item) =>
-					item.kind === "tool" && item.id === event.toolCallId
-						? { ...item, status: event.isError ? "error" : "done", note }
-						: item,
-				),
-			};
+			const index = state.items.findLastIndex((item) => item.kind === "tool" && item.status === "running" && item.id === event.toolCallId);
+			const item = state.items[index];
+			if (item?.kind !== "tool" || (event.toolName && event.toolName !== item.name)) return state;
+			return { ...state, items: state.items.with(index, withResult(item, event.isError, event.result as ToolResult)) };
 		}
 
 		case "extension_ui_request": {
@@ -244,7 +284,7 @@ function reduceAgentEvent(state: ChatState, event: AgentEvent, at: number): Chat
 				answeringNow: undefined,
 				dialog: undefined,
 				activity: undefined,
-				items: [...state.items, { kind: "notice", id: nextId(), tone: "error", text: "The assistant stopped unexpectedly. Send your message again to retry." }],
+				items: [...finishSteps(state.items), { kind: "notice", id: nextId(), tone: "error", text: "The assistant stopped unexpectedly. Send your message again to retry." }],
 			};
 
 		case "compaction_start":
@@ -261,21 +301,24 @@ function reduceAgentEvent(state: ChatState, event: AgentEvent, at: number): Chat
 	}
 }
 
-interface SavedMessage {
+interface SavedMessage extends ToolResult {
 	role?: string;
 	timestamp?: number;
 	content?: unknown;
 	stopReason?: string;
 	errorMessage?: string;
 	toolCallId?: string;
+	toolName?: string;
 	isError?: boolean;
 }
 
 /** Rebuilds the on-screen conversation from a saved chat's messages. */
 export function itemsFromMessages(messages: unknown[]): Item[] {
 	const items: Item[] = [];
+	const pending = new Map<string, number>();
 	for (const message of messages as SavedMessage[]) {
 		if (message.role === "user") {
+			pending.clear();
 			const { text, files } = splitAttachments(messageText(message.content));
 			if (isContinuePrompt(text)) continue;
 			items.push({ kind: "user", id: nextId(), text, files, time: message.timestamp });
@@ -294,19 +337,21 @@ export function itemsFromMessages(messages: unknown[]): Item[] {
 					flushThought(block.text);
 				} else if (block.type === "toolCall" && block.id && block.name) {
 					flushThought("");
-					items.push({ kind: "tool", id: block.id, name: block.name, args: block.arguments ?? {}, status: "done" });
+					pending.set(block.id, items.length);
+					items.push({ kind: "tool", id: block.id, name: block.name, args: block.arguments ?? {}, status: "interrupted" });
 				}
 			}
 			flushThought("");
 			if (message.stopReason === "error") {
 				items.push({ kind: "notice", id: nextId(), tone: "error", text: friendlyError(message.errorMessage) });
 			}
-		} else if (message.role === "toolResult" && message.isError) {
-			const tool = items.find((item) => item.kind === "tool" && item.id === message.toolCallId);
-			if (tool?.kind === "tool") {
-				tool.status = "error";
-				tool.note = messageText(message.content);
-			}
+		} else if (message.role === "toolResult" && message.toolCallId) {
+			const index = pending.get(message.toolCallId);
+			if (index === undefined) continue;
+			const tool = items[index];
+			if (tool?.kind !== "tool" || (message.toolName && message.toolName !== tool.name)) continue;
+			items[index] = withResult(tool, message.isError, message);
+			pending.delete(message.toolCallId);
 		}
 	}
 	return items;
@@ -332,8 +377,11 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
 			return initialChat;
 		case "load": {
 			const items = itemsFromMessages(action.messages);
-			return { items: action.shown && sameItems(items, action.shown) ? action.shown : items, busy: false, context: contextOf(action.messages) };
+			return { items: action.shown && sameItems(items, action.shown) ? action.shown : items, busy: false, context: contextOf(action.messages), before: action.before };
 		}
+		case "prepend":
+			if (state.before !== action.expected) return state;
+			return { ...state, before: action.before, items: [...itemsFromMessages(action.messages), ...state.items] };
 		case "user":
 			return {
 				...state,

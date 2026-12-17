@@ -1,6 +1,6 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { type ReactNode, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AppPlatform, DialogRequest, DialogResponse, ModelChoice, Status } from "../shared/types.ts";
 import { Spinner } from "./chat-elements.tsx";
 import { platformCopy } from "./platform.ts";
@@ -21,13 +21,16 @@ export function readableText(text: string): string {
 	return text.replace(/<tool_call>[\s\S]*?(<\/tool_call>|$)/g, "").trim();
 }
 
-export function Markdown({ text }: { text: string }) {
+export function Markdown({ text, decorate }: { text: string; decorate?(root: HTMLElement): () => void }) {
+	const root = useRef<HTMLDivElement>(null);
 	// While a reply streams in, React may skip renders of text that is already
 	// out of date instead of parsing the whole reply again for every word.
 	const latest = useDeferredValue(text);
 	const html = useMemo(() => DOMPurify.sanitize(marked.parse(readableText(latest), { async: false }), SANITIZE), [latest]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: reapply references when sanitized markup changes
+	useLayoutEffect(() => root.current ? decorate?.(root.current) : undefined, [decorate, html]);
 	// biome-ignore lint/security/noDangerouslySetInnerHtml: sanitized above
-	return <div className="markdown" dangerouslySetInnerHTML={{ __html: html }} />;
+	return <div ref={root} className="markdown" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 /**
@@ -201,14 +204,14 @@ function OtherModels({ current, platform }: { current: string; platform: AppPlat
 		<div className="flex flex-col items-center gap-1">
 			{others.map((model) => (
 				<button type="button" className={linkButton} key={model.id} data-testid="other-model" onClick={() => void window.desk.setModel(model.id)}>
-					Use {model.name} instead{model.installed ? ` (already on ${copy.device})` : ` (${formatBytes(model.downloadBytes)})`}
+					Use {model.name} · {model.minRamGb} GB RAM{model.installed ? ` (already on ${copy.device})` : ` (${formatBytes(model.downloadBytes)})`}
 				</button>
 			))}
 		</div>
 	);
 }
 
-export function Setup({ status, platform = "mac" }: { status: Exclude<Status, { phase: "ready" }>; platform?: AppPlatform }) {
+export function Setup({ status, platform = "mac", current, onModels }: { status: Exclude<Status, { phase: "ready" }>; platform?: AppPlatform; current: string; onModels(): void }) {
 	const copy = platformCopy(platform);
 	let body: ReactNode;
 	switch (status.phase) {
@@ -226,7 +229,7 @@ export function Setup({ status, platform = "mac" }: { status: Exclude<Status, { 
 				<>
 					<h1 className={setupTitle}>One download and you’re set</h1>
 					<p className="text-muted">
-						Inhouse runs an AI model on {copy.device}, so your documents stay with you. It needs to download the model once (
+						Inhouse runs {status.model.name} on {copy.device}. Download it once from Hugging Face (
 						{formatBytes(status.model.downloadBytes)}).
 					</p>
 					{short && (
@@ -239,6 +242,10 @@ export function Setup({ status, platform = "mac" }: { status: Exclude<Status, { 
 						Download model
 					</button>
 					<p className={setupHint}>Wi-Fi recommended. If you quit, the download continues where it stopped.</p>
+					<div className="flex flex-wrap justify-center gap-2 text-sm">
+						<button type="button" className={button} data-testid="refresh-disk" onClick={() => void window.desk.retry()}>Recheck disk</button>
+						<button type="button" className={button} onClick={onModels}>Manage models</button>
+					</div>
 					<OtherModels current={status.model.id} platform={platform} />
 				</>
 			);
@@ -292,12 +299,14 @@ export function Setup({ status, platform = "mac" }: { status: Exclude<Status, { 
 					<button type="button" className={primaryButton} onClick={() => void window.desk.retry()}>
 						Try again
 					</button>
+					<button type="button" className={button} data-testid="model-recovery" onClick={onModels}>Check or repair models</button>
+					<OtherModels current={current} platform={platform} />
 				</>
 			);
 			break;
 	}
 	return (
-		<div className="grid flex-1 place-items-center p-6" data-phase={status.phase}>
+		<div className="grid min-h-0 flex-1 place-items-center overflow-auto p-6" data-phase={status.phase}>
 			<div className="flex max-w-[440px] flex-col items-center gap-3.5 text-center">{body}</div>
 		</div>
 	);

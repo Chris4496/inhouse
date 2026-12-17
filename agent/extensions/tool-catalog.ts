@@ -30,11 +30,11 @@ export const TOOL_CATALOG: readonly AppTool[] = [
 	},
 	{
 		name: "write", access: "file", change: "write", pathResolver: "builtin",
-		description: "Save a file in the shared folder. Use only when the user asks for a file. Replacing a file needs confirmation.",
-		fullDescription: "Save in the shared folder unless the user names another place. Use only when the user asks for a file. Replacing a file needs confirmation.",
+		description: "Save a file in the shared folder. Text, .docx, .xlsx, .pptx and .pdf supported. Only save when requested. Replacing needs confirmation.",
+		fullDescription: "Save in the shared folder unless the user names another place. Text, .docx, .xlsx, .pptx and .pdf supported. Only save when requested. Replacing needs confirmation.",
 	},
 	{
-		name: "delete", access: "file", change: "trash", extension: "delete.ts",
+		name: "delete", access: "file", change: "trash",
 		description: "Move a file or folder to the Trash. Use only when the user asks to delete it. Every delete needs confirmation.",
 	},
 	{

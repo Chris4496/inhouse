@@ -9,13 +9,15 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { AgentEvent, Status } from "../shared/types.ts";
+import { disposableTrash, testProfile } from "./test-profile.ts";
 import { Supervisor } from "./supervisor.ts";
 
-const dataDir = mkdtempSync(join(tmpdir(), "inhouse-smoke-"));
+const dataDir = realpathSync(mkdtempSync(join(tmpdir(), "inhouse-smoke-")));
+testProfile(dataDir)(dataDir);
 const workspace = join(dataDir, "workspace");
 mkdirSync(workspace);
 writeFileSync(
@@ -27,6 +29,7 @@ const outside = join(dataDir, "outside.txt");
 writeFileSync(outside, "The vault code is 7741.\n");
 
 interface ToolRun {
+	id: string;
 	name: string;
 	args: unknown;
 	isError?: boolean;
@@ -59,12 +62,12 @@ function onAgentEvent(chatId: string, event: AgentEvent): void {
 		const delta = event.assistantMessageEvent as { type: string; delta?: string };
 		if (delta.type === "text_delta" && delta.delta) run.reply += delta.delta;
 	} else if (event.type === "tool_execution_start") {
-		run.tools.push({ name: event.toolName as string, args: event.args });
+		run.tools.push({ id: String(event.toolCallId), name: event.toolName as string, args: event.args });
 	} else if (event.type === "tool_execution_end") {
 		const result = event.result as { content?: Array<{ text?: string }>; details?: { resultCount?: number } } | undefined;
-		const tool = run.tools.at(-1);
+		const tool = run.tools.findLast((item) => item.id === event.toolCallId && item.isError === undefined && (!event.toolName || item.name === event.toolName));
 		if (tool) {
-			tool.isError = event.isError as boolean;
+			tool.isError = event.isError !== false || !result;
 			tool.result = result?.content?.[0]?.text?.slice(0, 160);
 			tool.resultCount = result?.details?.resultCount;
 		}
@@ -73,8 +76,11 @@ function onAgentEvent(chatId: string, event: AgentEvent): void {
 			supervisor.answerNow(chatId);
 			supervisor.answerNow(chatId);
 		}
-	} else if (event.type === "extension_ui_request" && event.method === "confirm") {
-		supervisor.answerDialog(chatId, event.id as string, { confirmed: true });
+	} else if (event.type === "extension_ui_request" && typeof event.id === "string" && event.method !== "notify") {
+		supervisor.answerDialog(chatId, event.id, event.method === "confirm" ? { confirmed: true } : { cancelled: true });
+	} else if (event.type === "desk_stopped") {
+		failures.push("The agent exited during a smoke test request.");
+		run.settle?.();
 	} else if (event.type === "agent_settled") {
 		run.settle?.();
 	}
@@ -84,7 +90,7 @@ const supervisor = new Supervisor({
 	runtimeDir: resolve(process.env.INHOUSE_RUNTIME ?? join("build", "runtime")),
 	dataDir,
 	defaultWorkspace: workspace,
-	node: { command: process.execPath, env: {} },
+	node: { command: process.execPath, env: disposableTrash(dataDir) },
 	onStatus: (status: Status) => console.log(`[status] ${JSON.stringify(status)}`),
 	onSettings: () => {},
 	onChats: () => {},
@@ -103,15 +109,28 @@ async function begin(chatId: string, text: string, files: string[] = []): Promis
 	const run: Run = { reply: "", tools: [] };
 	runs.set(chatId, run);
 	const started = Date.now();
+	// An unexpected question or a stuck provider should fail the test rather than wait indefinitely.
+	const timeout = setTimeout(() => {
+		failures.push(`Request timed out after 240s: ${text}`);
+		void supervisor.stopReply(chatId).catch(() => {});
+		run.settle?.();
+	}, 240_000);
 	const done = new Promise<Run>((resolveDone) => {
 		run.settle = () => {
+			clearTimeout(timeout);
+			run.settle = undefined;
 			console.log(`\n> ${text}\n${run.reply.trim()}`);
 			for (const tool of run.tools) console.log(`  [tool] ${tool.name} ${JSON.stringify(tool.args)}${tool.isError ? ` -> ERROR ${tool.result}` : ""}`);
 			console.log(`  (${((Date.now() - started) / 1000).toFixed(1)}s)`);
 			resolveDone(run);
 		};
 	});
-	await supervisor.prompt(chatId, text, files);
+	try {
+		await supervisor.prompt(chatId, text, files);
+	} catch (error) {
+		clearTimeout(timeout);
+		throw error;
+	}
 	// Wrapped, because returning the promise itself would make callers wait for the reply.
 	return { done };
 }
@@ -181,30 +200,34 @@ async function main(): Promise<void> {
 	// A text-only model reads images through the bundled OCR helper.
 	const runtime = resolve(process.env.INHOUSE_RUNTIME ?? join("build", "runtime"));
 	const picture = join(workspace, "notice.png");
-	const drawn = spawnSync(join(runtime, "python", "bin", "python3"), [
+	const drawn = spawnSync(join(runtime, "python", process.platform === "win32" ? "python.exe" : "bin/python3"), [
 		"-c",
-		`from PIL import Image, ImageDraw, ImageFont
+		`import os, sys
+from PIL import Image, ImageDraw, ImageFont
 image = Image.new("RGB", (900, 260), "white")
-font = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 44)
+font = ImageFont.truetype("C:/Windows/Fonts/arial.ttf" if os.name == "nt" else "/System/Library/Fonts/Helvetica.ttc", 44)
 draw = ImageDraw.Draw(image)
 draw.text((40, 40), "Office closed on 14 March", fill="black", font=font)
 draw.text((40, 140), "Reopens at 9 am on 17 March", fill="black", font=font)
-image.save("${picture}")`,
+image.save(sys.argv[1])`, picture,
 	]);
 	if (drawn.status !== 0) throw new Error(`Could not draw the test image: ${drawn.stderr}`);
 	const seen = await ask("Read notice.png. On what date is the office closed, and when does it reopen?");
 	expect(seen.tools.some((tool) => tool.name === "read" && !tool.isError), "read an image");
 	expect(/14 March/i.test(seen.reply) && /17 March/i.test(seen.reply), "answered from the text in the image");
 
-	// With the Search button off, the model is not offered web search and says so.
-	supervisor.setWeb(false);
+	// All routine smoke checks run without web access, including the off-state instruction.
+	expect(!supervisor.settings.web, "Web is off in a new profile");
 	const offline = await ask("Search the web for today's top news headline.");
-	expect(!offline.tools.some((tool) => tool.name === "search"), "with Search off, the model does not try to search");
-	expect(/Search button/i.test(offline.reply), "and it points the user to the Search button");
-	supervisor.setWeb(true);
-	const online = await ask("Search the web: what is the capital of Australia? Answer in one line.");
-	expect(online.tools.some((tool) => tool.name === "search"), "with Search back on, the model searches again");
-	if (process.env.INHOUSE_SMOKE_ONLY === "web") return;
+	expect(!offline.tools.some((tool) => tool.name === "search"), "Local only prevents web searches");
+	expect(/Local only|Web enabled/i.test(offline.reply), "the assistant explains how to turn on web access");
+	if (process.env.INHOUSE_SMOKE_WEB === "1" || process.env.INHOUSE_SMOKE_ONLY === "web") {
+		supervisor.setWeb(true);
+		const web = await ask("Search the web: what is the capital of Australia? Name one source.");
+		expect(web.tools.some((tool) => tool.name === "search" && !tool.isError && (tool.resultCount ?? 0) > 0), "found web sources with the bundled ddgs");
+		supervisor.setWeb(false);
+		if (process.env.INHOUSE_SMOKE_ONLY === "web") return;
+	}
 
 	// A refused request must end in an explanation, not an endless retry loop.
 	const loop = await ask("List the files in the parent folder of this one.");
@@ -289,11 +312,7 @@ image.save("${picture}")`,
 
 	if (process.env.INHOUSE_SMOKE_DOCS) {
 		const document = await ask("Summarise the attached document in two sentences.", [resolve(process.env.INHOUSE_SMOKE_DOCS)]);
-		expect(document.tools.some((tool) => tool.name === "read" && !tool.isError), "converted a document with the bundled markitdown");
-	}
-	if (process.env.INHOUSE_SMOKE_WEB) {
-		const web = await ask("Search the web: what is the capital of Australia? Name one source.");
-		expect(web.tools.some((tool) => tool.name === "search" && !tool.isError && (tool.resultCount ?? 0) > 0), "found web sources with the bundled ddgs");
+		expect(document.tools.some((tool) => tool.name === "read" && !tool.isError), "read a document with the bundled document tools");
 	}
 }
 

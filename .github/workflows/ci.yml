@@ -17,9 +17,6 @@ jobs:
         os: [macos-15, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
-    env:
-      # The tests run no window, so Electron's own download is not needed.
-      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
       - uses: actions/checkout@v5
 
@@ -40,6 +37,15 @@ jobs:
 
       - name: Core tests
         run: npm run test:core
+
+      - name: Benchmark grading and comparisons
+        run: npm run test:bench
+
+      - name: Conversation lifecycle
+        run: npm run test:supervisor
+
+      - name: Electron interaction tests
+        run: npm run test:ui
 
       # Pinned downloads and the compiled pi, so later runs skip most of the bundle.
       - uses: actions/cache@v4
@@ -62,3 +68,9 @@ jobs:
 
       - name: Tool tests
         run: npm run test:tools
+
+      - name: Real pi process with scripted local responses
+        run: npm run test:agent
+
+      - name: Offline document round trips
+        run: npm run test:documents

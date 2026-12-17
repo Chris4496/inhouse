@@ -210,3 +210,12 @@
 		margin: 1em 0;
 	}
 }
+
+::highlight(conversation-matches) {
+	background-color: color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+::highlight(conversation-current) {
+	color: var(--strong-text);
+	background-color: var(--strong);
+}

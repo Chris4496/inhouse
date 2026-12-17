@@ -11,7 +11,7 @@
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { app, type BrowserWindow, clipboard } from "electron";
+import { app, type BrowserWindow } from "electron";
 import type { Supervisor } from "../core/supervisor.ts";
 
 const OUT = resolve(process.env.INHOUSE_SMOKE_OUT ?? join("build", "smoke"));
@@ -34,7 +34,7 @@ async function capture(window: BrowserWindow, name: string): Promise<void> {
 	console.log(`[smoke] saved ${join(OUT, `${name}.png`)}`);
 }
 
-export async function runUiSmoke(window: BrowserWindow, supervisor: Supervisor): Promise<void> {
+export async function runUiSmoke(window: BrowserWindow, supervisor: Supervisor, copied: () => string): Promise<void> {
 	mkdirSync(OUT, { recursive: true });
 	const page = <T>(script: string): Promise<T> => window.webContents.executeJavaScript(script) as Promise<T>;
 	let exitCode = 0;
@@ -141,18 +141,9 @@ export async function runUiSmoke(window: BrowserWindow, supervisor: Supervisor):
 		if (metas.user !== 1 || metas.all !== 2 || metas.times.some((time) => !/\d:\d\d/.test(time))) {
 			throw new Error(`Expected a time and copy button under the prompt and the final reply only: ${JSON.stringify(metas)}`);
 		}
-		// Uses the real clipboard, so put back whatever was on it.
-		const previousClipboard = await clipboard.readText();
-		// Copy puts the reply's Markdown on the clipboard, in place of a marker
-		// (the reply itself depends on the prompt and the model).
-		const marker = "inhouse-smoke-clipboard-marker";
-		clipboard.writeText(marker);
+		// The main process captures the API request without touching the user's clipboard.
 		await page(`[...document.querySelectorAll("[data-testid=copy]")].at(-1).click()`);
-		await waitFor("the reply on the clipboard", async () => {
-			const copied = await clipboard.readText();
-			return copied !== marker && copied.trim().length > 20;
-		});
-		await clipboard.writeText(previousClipboard);
+		await waitFor("copying the reply", () => copied().trim().length > 20);
 		console.log(`[smoke] time and copy shown under the prompt and the final reply (${metas.times.join(", ")}); copy works`);
 
 		// Once the reply is written, the steps behind it fold into one line that opens on click.

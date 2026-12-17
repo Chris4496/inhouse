@@ -44,7 +44,25 @@ export interface ModelSummary {
 export interface ModelChoice extends ModelSummary {
 	/** Its files are on this Mac already, so choosing it needs no download. */
 	installed: boolean;
+	minRamGb: number;
+	vision: boolean;
+	localBytes: number;
+	sharedBytes: number;
+	remainingBytes: number;
+	damaged: boolean;
+	/** Measured during replies on this device, excluding time to first token. */
+	tokensPerSecond?: number;
 }
+
+export interface ModelStorage {
+	models: ModelChoice[];
+	localBytes: number;
+	freeDiskBytes: number | null;
+	memoryGiB: number;
+}
+
+export type ModelAction = "download" | "verify" | "repair" | "remove";
+export type ModelTask = Extract<Status, { phase: "downloading" | "verifying" }>;
 
 export type Status =
 	| { phase: "checking" }
@@ -58,10 +76,19 @@ export type Status =
 /** Appearance: follow the system, or always light or dark. */
 export type Theme = "system" | "light" | "dark";
 
+export interface UpdateState {
+	phase: "unavailable" | "idle" | "checking" | "current" | "available" | "downloading" | "ready" | "error";
+	version: string;
+	next?: string;
+	percent?: number;
+}
+
 export interface Settings {
+	/** Check GitHub for signed releases and download them at startup. Opt-in and separate from Search. */
+	autoUpdates: boolean;
 	/** Folder the assistant may read and write. */
 	workspace: string;
-	/** Whether web search and reading web pages are allowed. On at every launch; not saved. */
+	/** Web tools are opt-in. This choice survives restarts. */
 	web: boolean;
 	theme: Theme;
 	/**
@@ -69,6 +96,7 @@ export interface Settings {
 	 * in the workspace. Passwords, keys, app data and system files stay off limits.
 	 */
 	fullAccess: boolean;
+	rememberFullAccess: boolean;
 	/** Catalog id of the model in use. */
 	model: string;
 }
@@ -89,6 +117,19 @@ export interface ChatSummary {
 	running: boolean;
 	/** A reply arrived while the user was looking at another chat. */
 	unread: boolean;
+	waiting?: boolean;
+	pinned?: boolean;
+}
+
+export interface HistoryPage {
+	messages: unknown[];
+	/** First user entry of this page, when an earlier page exists. */
+	before?: string;
+}
+
+export interface ChatMatch {
+	key: string;
+	excerpt: string;
 }
 
 export interface ChatList {
@@ -97,6 +138,8 @@ export interface ChatList {
 	foreground?: string;
 	/** Folder of the chat on screen. */
 	foregroundCwd: string;
+	/** Files explicitly granted in the active chat, independent of transcript text. */
+	grants: string[];
 }
 
 export interface Snapshot {
@@ -122,11 +165,22 @@ export interface AgentEvent {
 	[key: string]: unknown;
 }
 
+export interface AttachmentInfo {
+	path: string;
+	bytes?: number;
+}
+
 /** The API exposed to the renderer by the preload script. */
 export interface DeskApi {
 	getSnapshot(): Promise<Snapshot>;
 	onStatus(listener: (status: Status) => void): () => void;
 	onSettings(listener: (settings: Settings) => void): () => void;
+	updateState(): Promise<UpdateState>;
+	onUpdates(listener: (state: UpdateState) => void): () => void;
+	setAutoUpdates(enabled: boolean): Promise<void>;
+	checkUpdates(): Promise<void>;
+	downloadUpdate(): Promise<void>;
+	installUpdate(): Promise<void>;
 	/** Events from every running chat, tagged with the chat's live id. */
 	onAgentEvent(listener: (chatId: string, event: AgentEvent) => void): () => void;
 	onChats(listener: (chats: ChatList) => void): () => void;
@@ -136,6 +190,9 @@ export interface DeskApi {
 	retry(): Promise<void>;
 	/** The models this Mac can run. */
 	listModels(): Promise<ModelChoice[]>;
+	modelStorage(): Promise<ModelStorage>;
+	manageModel(id: string, action: ModelAction): Promise<string>;
+	onModelTask(listener: (task?: ModelTask) => void): () => void;
 	/**
 	 * Switches to another model, which restarts the engine: every chat is closed
 	 * first. A model that is not on this Mac yet leads to the download screen.
@@ -149,12 +206,15 @@ export interface DeskApi {
 	 * (pi's AgentMessage objects) is set when the chat was loaded from disk, and
 	 * null when it was already live.
 	 */
-	openChat(key: string): Promise<{ id: string; messages: unknown[] | null }>;
+	openChat(key: string): Promise<{ id: string; messages: unknown[] | null; before?: string }>;
 	/**
 	 * A saved chat's messages, read from disk without waiting for its assistant,
 	 * to show while `openChat` is under way. Null when the chat is already live.
 	 */
-	previewChat(key: string): Promise<unknown[] | null>;
+	previewChat(key: string): Promise<HistoryPage | null>;
+	olderChat(key: string, before: string): Promise<HistoryPage>;
+	searchChats(query: string): Promise<ChatMatch[]>;
+	pinChat(key: string, value: boolean): Promise<void>;
 	deleteChat(key: string): Promise<void>;
 	renameChat(key: string, title: string): Promise<void>;
 	prompt(chatId: string, text: string, files: string[]): Promise<void>;
@@ -171,9 +231,10 @@ export interface DeskApi {
 	setWeb(enabled: boolean): Promise<void>;
 	setTheme(theme: Theme): Promise<void>;
 	/** Turning it on asks the user to confirm first. */
-	setFullAccess(enabled: boolean): Promise<void>;
+	setFullAccess(enabled: boolean, remember?: boolean): Promise<void>;
 	openWorkspace(): Promise<void>;
 	/** Opens a file the assistant can reach (a path may start with ~). Types that could run something are shown in Finder instead. */
-	openFile(path: string): Promise<void>;
+	openFile(path: string, reveal?: boolean): Promise<void>;
+	fileInfo(paths: string[]): Promise<AttachmentInfo[]>;
 	copyText(text: string): Promise<void>;
 }

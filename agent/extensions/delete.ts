@@ -3,15 +3,18 @@
  * to the Trash, so the user can get it back.
  *
  * The guard decides whether a path may be deleted and asks the user first;
- * by the time this runs, both have happened.
+ * the approval below is valid for a single call on the same revision.
  */
 
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, renameSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, extname, join, sep } from "node:path";
-import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { loadAccess } from "./access.ts";
+import { refusalFor } from "./protect.ts";
+import { fileRevision } from "./read-cache.ts";
 import { resolveToolPath } from "./paths.ts";
 
 const DeleteParameters = Type.Object(
@@ -59,36 +62,53 @@ function trashName(folder: string, name: string): string {
 
 /** Moves an item to the Trash: through the OS helper where present, else by moving it into the Trash folder on Unix. */
 async function moveToTrash(path: string, signal: AbortSignal | undefined): Promise<void> {
+	// Test processes have a private destination outside their disposable workspace.
+	// The production launcher never forwards this variable from the parent environment.
+	const temporary = process.env.INHOUSE_TEST_TRASH;
+	if (temporary) return renameSync(path, trashName(temporary, basename(path)));
 	if (await trashWithHelper(path, signal)) return;
 	if (process.platform === "win32") throw new Error("The Recycle Bin helper is not available.");
 	renameSync(path, trashName(trashFolder(path), basename(path)));
 }
 
-const deleteTool = defineTool({
-	name: "delete",
-	label: "Delete",
-	description: "Move a file or folder to the Trash. The user is asked to confirm first. Use only when the user asks for something to be deleted.",
-	parameters: DeleteParameters,
-	executionMode: "sequential",
+export function registerDelete(pi: ExtensionAPI) {
+	const approvals = new Map<string, { path: string; revision: string }>();
+	pi.registerTool({
+		name: "delete",
+		label: "Delete",
+		description: "Move a file or folder to the Trash. The user is asked to confirm first. Use only when the user asks for something to be deleted.",
+		parameters: DeleteParameters,
+		executionMode: "sequential",
 
-	async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-		signal?.throwIfAborted();
-		// The guard reads the path the same way, so this is the item the user said yes to.
-		const path = resolveToolPath(params.path, ctx.cwd);
-		if (!existsSync(path)) throw new Error(`There is nothing at "${params.path}" to delete. List the folder to check the name.`);
-		const trash = process.platform === "win32" ? "Recycle Bin" : "Trash";
-		try {
-			await moveToTrash(path, signal);
-		} catch (error) {
-			throw new Error(`"${basename(path)}" could not be moved to the ${trash}: ${error instanceof Error ? error.message : String(error)}`);
-		}
-		return {
-			content: [{ type: "text" as const, text: `Moved "${basename(path)}" from ${dirname(path)} to the ${trash}. The user can restore it from there.` }],
-			details: {},
-		};
-	},
-});
-
-export default function (pi: ExtensionAPI) {
-	pi.registerTool(deleteTool);
+		async execute(id, params, signal, _onUpdate, ctx) {
+			const approved = approvals.get(id);
+			approvals.delete(id);
+			signal?.throwIfAborted();
+			const path = resolveToolPath(params.path, ctx.cwd);
+			if (!existsSync(path)) throw new Error(`There is nothing at "${params.path}" to delete. List the folder to check the name.`);
+			if (!approved || approved.path !== path || await fileRevision(path) !== approved.revision) {
+				throw new Error("No matching confirmation for this item. It may have changed since the question.");
+			}
+			signal?.throwIfAborted();
+			const access = loadAccess();
+			if (access.answerNow || refusalFor(path, access, { write: true, attachable: false })) {
+				throw new Error("Permission changed. Nothing was moved.");
+			}
+			const trash = process.platform === "win32" ? "Recycle Bin" : "Trash";
+			try {
+				await moveToTrash(path, signal);
+				if (existsSync(path)) throw new Error("The original path still exists. Check the folder.");
+			} catch (error) {
+				throw new Error(`"${basename(path)}" could not be moved to the ${trash}: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			return {
+				content: [{ type: "text" as const, text: `Moved "${basename(path)}" from ${dirname(path)} to the ${trash}. The user can restore it from there.` }],
+				details: { verified: true, path },
+			};
+		},
+	});
+	return {
+		reset: () => approvals.clear(),
+		approve: (id: string, path: string, revision: string) => approvals.set(id, { path, revision }),
+	};
 }

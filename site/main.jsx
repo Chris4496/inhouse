@@ -24,7 +24,7 @@ const examples = [
   {
     id: 'research',
     title: 'Search the web',
-    description: 'Turn on Search to look up a topic or find an official guide. Inhouse gives you a short answer and links you can open to check the details.',
+    description: 'Click Local only to enable web access and look up a topic or find an official guide. Inhouse gives you a short answer and links you can open to check the details.',
     prompt: 'Find Apple’s guide to sharing a calendar on a Mac.',
     files: [],
     tools: [{ kind: 'tool', id: 'example-search', name: 'search', args: { query: 'Apple Support share calendars on Mac' }, status: 'done' }],
@@ -86,9 +86,10 @@ function ExampleConversation({ example }) {
 const github = 'https://github.com/Chris4496/inhouse'
 const questions = [
   ['Will Inhouse run on my computer?', 'Inhouse supports Apple Silicon Macs and 64-bit Windows PCs (x64) with at least 8 GB of memory. On a Mac, check About This Mac for an Apple M-series chip.'],
-  ['How do I install it?', <>Choose the .dmg for Mac or the .exe for Windows on the <a href={github + '/releases'}>releases page</a>. These early installers are unsigned. Follow the <a href={github + '#install'}>installation guide</a> for your operating system.</>],
+  ['How do I install it?', <>Choose the .dmg for Mac or the .exe for Windows on the <a href={github + '/releases'}>releases page</a>. Check the publisher and release notes, then follow the <a href={github + '#install'}>installation guide</a> for your operating system.</>],
   ['What happens the first time I open it?', 'Inhouse chooses a model based on your available memory and downloads it to your computer. Allow about 3–7 GB for the download. You can then work with local files offline.'],
-  ['Which files can I use?', 'Attach PDFs, Word documents, Excel spreadsheets, or PowerPoint presentations. Inhouse can also extract text from scanned pages and images on your computer.'],
+  ['Which files can I use?', 'Attach PDFs, Word documents, Excel spreadsheets, or PowerPoint presentations. Inhouse can read scanned pages locally and create Word reports, Excel workbooks, slide decks and PDFs.'],
+  ['How do updates work?', 'In signed releases, you can check for updates in Settings or opt into automatic checks and downloads from GitHub. You decide when to restart and install.'],
   ['Do I need an account?', 'No. You can start a chat without signing in or providing an API key.']
 ]
 
@@ -167,7 +168,7 @@ function App() {
       <section id="privacy">
         <LockKeyhole size={32} strokeWidth={1.5} />
         <h2>Your files stay <em>in house.</em></h2>
-        <p>You choose the folder and attachments Inhouse can read. The AI runs locally, so you can work offline after the first download. Turn on Search to look something up online. Search queries go out to the web.</p>
+        <p>You choose the folder and attachments Inhouse can read. The AI runs locally, so you can work offline after the first download. Web access is off by default. If you enable it, search queries may include details from your files. Inhouse remembers your choice.</p>
       </section>
       <section className="wrap split" id="questions">
         <h2>Before you begin</h2>

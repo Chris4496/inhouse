@@ -39,6 +39,13 @@ export function modelChoices(totalRamBytes: number): CatalogModel[] {
 	return [...best.values()];
 }
 
+/** Recovery also offers the smaller tier of the same family. The default choice is unchanged. */
+export function compatibleModels(ram: number): CatalogModel[] {
+	const offered = modelChoices(ram);
+	const memory = Math.round(ram / 1024 ** 3);
+	return [...offered, ...MODELS.filter((model) => model.minRamGb <= memory && !offered.includes(model))];
+}
+
 export function getModel(id: string): CatalogModel | undefined {
 	return MODELS.find((model) => model.id === id);
 }
@@ -99,7 +106,7 @@ function regularFileSize(path: string): number | undefined {
 export function findWeightFile(file: WeightFile, modelsDir: string): string | undefined {
 	const local = join(modelsDir, file.file);
 	// Files only reach their final name after passing verification (see downloadWeightFile).
-	if (regularFileSize(local) === file.size) return local;
+	if (lstatSync(local, { throwIfNoEntry: false })?.isFile() && regularFileSize(local) === file.size) return local;
 	return findInHuggingFaceCache(file);
 }
 
@@ -117,7 +124,7 @@ export async function freeDiskBytes(directory: string): Promise<number | null> {
 	}
 }
 
-async function sha256File(path: string, signal: AbortSignal): Promise<string> {
+export async function sha256File(path: string, signal: AbortSignal): Promise<string> {
 	const hash = createHash("sha256");
 	await pipeline(createReadStream(path, { signal }), hash);
 	return hash.digest("hex");
@@ -158,6 +165,7 @@ export async function downloadWeightFile(
 	await mkdir(modelsDir, { recursive: true });
 	const destination = join(modelsDir, file.file);
 	const partial = `${destination}.part`;
+	if (lstatSync(partial, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("The partial download must be a regular file.");
 
 	const attemptDownload = async (): Promise<void> => {
 		let offset = regularFileSize(partial) ?? 0;

@@ -1,13 +1,17 @@
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { rename, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join } from "node:path";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerSaveBlocker, shell } from "electron";
+import { Updates } from "../core/updates.ts";
 import { Supervisor } from "../core/supervisor.ts";
 import type { AppPlatform, DialogResponse, Theme } from "../shared/types.ts";
 
 const PLATFORM: AppPlatform = process.platform === "darwin" ? "mac" : process.platform === "win32" ? "windows" : "linux";
 
-const SMOKE = Boolean(process.env.INHOUSE_SMOKE);
+declare const __INHOUSE_SIGNED_UPDATES__: boolean;
+const SMOKE = !app.isPackaged && Boolean(process.env.INHOUSE_SMOKE);
+const PACKAGED_SMOKE = app.isPackaged && process.env.INHOUSE_PACKAGED_SMOKE === "1" && Boolean(process.env.INHOUSE_DATA_DIR);
 const IS_MAC = process.platform === "darwin";
 if (process.env.INHOUSE_DATA_DIR) app.setPath("userData", process.env.INHOUSE_DATA_DIR);
 
@@ -47,6 +51,7 @@ const offeredFiles = new Set<string>();
 let window: BrowserWindow | undefined;
 let supervisor: Supervisor | undefined;
 let quitting = false;
+let smokeCopy = "";
 
 /**
  * The agent is a Node program. Electron can act as Node, and its Helper binary
@@ -55,7 +60,9 @@ let quitting = false;
 function nodeRuntime(): { command: string; env: Record<string, string> } {
 	const name = basename(process.execPath);
 	const helper = join(dirname(process.execPath), "..", "Frameworks", `${name} Helper.app`, "Contents", "MacOS", `${name} Helper`);
-	return { command: existsSync(helper) ? helper : process.execPath, env: { ELECTRON_RUN_AS_NODE: "1" } };
+	const env: Record<string, string> = { ELECTRON_RUN_AS_NODE: "1" };
+	if (SMOKE && process.env.INHOUSE_SMOKE_TRASH) env.INHOUSE_TEST_TRASH = process.env.INHOUSE_SMOKE_TRASH;
+	return { command: existsSync(helper) ? helper : process.execPath, env };
 }
 
 /**
@@ -99,7 +106,7 @@ function createWindow(): void {
 			backgroundThrottling: !SMOKE,
 		},
 	});
-	window.once("ready-to-show", () => window?.show());
+	if (!PACKAGED_SMOKE) window.once("ready-to-show", () => window?.show());
 	// On macOS full screen hides the traffic-light buttons, and the page closes the gap left for them.
 	if (IS_MAC) {
 		window.on("enter-full-screen", () => send("desk:fullscreen", true));
@@ -117,7 +124,28 @@ function createWindow(): void {
 	void window.loadFile(join(__dirname, "renderer", "index.html"));
 }
 
-function registerIpc(desk: Supervisor): void {
+function registerIpc(desk: Supervisor, updates: Updates): void {
+	ipcMain.handle("desk:update-state", () => updates.state);
+	ipcMain.handle("desk:auto-updates", (_event, enabled: unknown) => {
+		if (typeof enabled !== "boolean" || updates.state.phase === "unavailable") return;
+		desk.setAutoUpdates(enabled);
+		void updates.enable(enabled);
+	});
+	ipcMain.handle("desk:check-updates", () => updates.check());
+	ipcMain.handle("desk:download-update", () => updates.download());
+	ipcMain.handle("desk:install-update", async () => {
+		if (!window || quitting || updates.state.phase !== "ready") return;
+		if (desk.busy) throw new Error("Wait for replies and model tasks to finish first.");
+		const choice = await dialog.showMessageBox(window, {
+			type: "question", message: "Restart Inhouse and install the update?",
+			detail: "Conversations are saved. Unsent drafts and pending attachments will be lost when the app restarts.",
+			buttons: ["Later", "Restart and install"], defaultId: 0, cancelId: 0,
+		});
+		if (choice.response !== 1 || desk.busy || quitting || updates.state.phase !== "ready") return;
+		quitting = true;
+		await desk.shutdown();
+		updates.install();
+	});
 	ipcMain.handle("desk:snapshot", () => ({
 		status: desk.status,
 		settings: desk.settings,
@@ -128,9 +156,33 @@ function registerIpc(desk: Supervisor): void {
 	ipcMain.handle("desk:download-model", () => void desk.downloadModel());
 	ipcMain.handle("desk:cancel-download", () => desk.cancelDownload());
 	ipcMain.handle("desk:retry", () => void desk.retry());
+	ipcMain.handle("desk:model-storage", () => desk.modelStorage());
+	ipcMain.handle("desk:manage-model", async (_event, id: unknown, action: unknown) => {
+		if (typeof id !== "string" || (action !== "verify" && action !== "remove" && action !== "download" && action !== "repair")) {
+			throw new Error("Invalid model action.");
+		}
+		const model = desk.models().find((entry) => entry.id === id);
+		if (!model) throw new Error("Unknown model.");
+		if (action === "remove") {
+			if (!window || !model.localBytes) return "No local copy to remove.";
+			const response = await dialog.showMessageBox(window, {
+				type: "warning", message: `Remove ${model.name} from Inhouse?`,
+				detail: `Local files will move to the ${IS_MAC ? "Trash" : "Recycle Bin"}. Shared model caches and conversations will be kept.`,
+				buttons: ["Cancel", "Remove"], defaultId: 0, cancelId: 0,
+			});
+			if (response.response !== 1) return "Model kept.";
+		}
+		return desk.manageModel(id, action);
+	});
 	ipcMain.handle("desk:list-models", () => desk.models());
 	ipcMain.handle("desk:set-model", (_event, id: unknown) => desk.setModel(String(id)));
 	ipcMain.handle("desk:new-chat", () => desk.newChat());
+	ipcMain.handle("desk:chat-page", (_event, key: unknown, before: unknown) => desk.olderChat(String(key), String(before)));
+	ipcMain.handle("desk:search-chats", (_event, query: unknown) => desk.searchChats(typeof query === "string" ? query.slice(0, 256) : ""));
+	ipcMain.handle("desk:pin-chat", (_event, key: unknown, pinned: unknown) => {
+		if (typeof key !== "string" || typeof pinned !== "boolean") throw new Error("Invalid chat.");
+		desk.pinChat(key, pinned);
+	});
 	ipcMain.handle("desk:open-chat", (_event, key: unknown) => desk.openChat(String(key)));
 	ipcMain.handle("desk:preview-chat", (_event, key: unknown) => desk.previewChat(String(key)));
 	ipcMain.handle("desk:delete-chat", (_event, key: unknown) => desk.deleteChat(String(key)));
@@ -141,10 +193,24 @@ function registerIpc(desk: Supervisor): void {
 	ipcMain.handle("desk:prompt", (_event, chatId: unknown, text: unknown, files: unknown) => {
 		if (typeof chatId !== "string" || typeof text !== "string" || !Array.isArray(files)) throw new Error("Invalid message.");
 		// Only files the user picked or dropped become readable, whatever the page sends.
-		const paths = files.filter(
-			(file): file is string => typeof file === "string" && offeredFiles.has(file) && existsSync(file) && statSync(file).isFile(),
-		);
-		return desk.prompt(chatId, text, paths);
+		const granted = desk.chats();
+		if (granted.foreground !== chatId) throw new Error("This chat is no longer on screen. Open it again to send your message.");
+		for (const file of files) {
+			if (typeof file !== "string" || (!offeredFiles.has(file) && !granted.grants.includes(file)) ||
+				!statSync(file, { throwIfNoEntry: false })?.isFile()) {
+				throw new Error("An attachment is unavailable. Remove it or attach it again before sending.");
+			}
+		}
+		return desk.prompt(chatId, text, files);
+	});
+	ipcMain.handle("desk:file-info", async (_event, files: unknown) => {
+		if (!Array.isArray(files)) return [];
+		const { grants } = desk.chats();
+		const picked = files.filter((file): file is string => typeof file === "string" && (offeredFiles.has(file) || grants.includes(file)));
+		return Promise.all(picked.map(async (path) => {
+			const info = await stat(path).catch(() => undefined);
+			return { path, bytes: info?.isFile() ? info.size : undefined };
+		}));
 	});
 	ipcMain.handle("desk:stop", (_event, chatId: unknown) => desk.stopReply(String(chatId)));
 	ipcMain.handle("desk:answer-now", (_event, chatId: unknown) => desk.answerNow(String(chatId)));
@@ -152,22 +218,26 @@ function registerIpc(desk: Supervisor): void {
 		desk.answerDialog(String(chatId), id, response),
 	);
 	ipcMain.handle("desk:set-web", (_event, enabled: unknown) => desk.setWeb(enabled === true));
-	ipcMain.handle("desk:set-full-access", async (_event, enabled: unknown) => {
+	ipcMain.handle("desk:set-full-access", async (_event, enabled: unknown, remember: unknown) => {
 		// Asked here, not in the page, so that nothing but the user can switch it on.
-		if (enabled === true && !desk.settings.fullAccess) {
+		if (enabled === true && (!desk.settings.fullAccess || (remember === true && !desk.settings.rememberFullAccess))) {
 			if (!window) return;
-			const { response } = await dialog.showMessageBox(window, {
+			const { response, checkboxChecked } = await dialog.showMessageBox(window, {
 				type: "warning",
 				message: "Give the assistant full access?",
 				detail:
 					"It will be able to read and save files in any folder on this computer, not only the folder you chose. Passwords, keys, hidden files, app data and system files stay off limits, and it still asks before replacing a file.\n\nWith Search on, what it reads can be used in web searches.",
+				checkboxLabel: "Remember full access after quitting Inhouse",
+				checkboxChecked: remember === true,
 				buttons: ["Turn On Full Access", "Cancel"],
 				defaultId: 1,
 				cancelId: 1,
 			});
 			if (response !== 0) return;
+			desk.setFullAccess(true, checkboxChecked);
+			return;
 		}
-		desk.setFullAccess(enabled === true);
+		desk.setFullAccess(enabled === true, remember === true);
 	});
 	ipcMain.handle("desk:set-theme", (_event, theme: unknown) => {
 		if (theme === "system" || theme === "light" || theme === "dark") desk.setTheme(theme);
@@ -175,25 +245,29 @@ function registerIpc(desk: Supervisor): void {
 	ipcMain.handle("desk:open-workspace", () => shell.openPath(desk.chats().foregroundCwd));
 	// The page is loaded from a file, where the browser's own clipboard API is unavailable.
 	ipcMain.handle("desk:copy-text", (_event, text: unknown) => {
-		if (typeof text === "string") return clipboard.writeText(text);
+		if (typeof text !== "string") return;
+		if (SMOKE) smokeCopy = text;
+		else clipboard.writeText(text);
 	});
-	ipcMain.handle("desk:open-file", async (_event, raw: unknown) => {
+	ipcMain.handle("desk:open-file", async (_event, raw: unknown, reveal: unknown) => {
 		if (typeof raw !== "string") return;
 		const requested = expandHome(raw);
 		let path: string;
 		let opens: boolean;
 		try {
 			path = realpathSync(requested);
-			if (!desk.canOpen(path)) return;
+			if (!desk.canOpen(path)) throw new Error("This file isn’t available to the current chat.");
 			const info = statSync(path);
 			const extension = extname(path).toLowerCase();
 			// Classify the item being opened, including when the link has a different extension.
 			opens = info.isDirectory() ? extension === "" : info.isFile() && OPENABLE.has(extension);
 		} catch {
-			return;
+			throw new Error("This file is missing or no longer available to this chat.");
 		}
-		if (opens) await shell.openPath(path);
-		else shell.showItemInFolder(path);
+		if (opens && reveal !== true) {
+			const failure = await shell.openPath(path);
+			if (failure) throw new Error(failure);
+		} else shell.showItemInFolder(path);
 	});
 	ipcMain.handle("desk:pick-files", async () => {
 		if (!window) return [];
@@ -227,6 +301,31 @@ function registerIpc(desk: Supervisor): void {
 	});
 }
 
+/** An isolated packaged smoke run has an empty model cache and must stop at setup. */
+async function packagedSmoke(win: BrowserWindow) {
+	try {
+		const deadline = Date.now() + 45_000;
+		while (Date.now() < deadline) {
+			if (!win.webContents.isLoading() && await win.webContents.executeJavaScript(
+				'Boolean(window.desk && document.querySelector(\'[data-phase="needs-model"]\'))',
+			)) {
+				const updates = await win.webContents.executeJavaScript("window.desk.updateState()");
+				// Windows GUI binaries may have no stdout. Report the actual preload response in the isolated profile.
+				writeFileSync(join(app.getPath("userData"), "packaged-smoke.json"), JSON.stringify(updates), { flag: "wx" });
+				console.log("PASS packaged setup screen and preload");
+				app.quit();
+				return;
+			}
+			await new Promise((resolve) => setTimeout(resolve, 100));
+		}
+		throw new Error("Packaged app did not reach first-run setup.");
+	} catch (error) {
+		console.error(error);
+		await supervisor?.shutdown();
+		app.exit(1);
+	}
+}
+
 if (!app.requestSingleInstanceLock()) {
 	app.quit();
 } else {
@@ -245,6 +344,7 @@ if (!app.requestSingleInstanceLock()) {
 			dataDir: app.getPath("userData"),
 			defaultWorkspace: process.env.INHOUSE_WORKSPACE ?? join(app.getPath("documents"), "Inhouse"),
 			node: nodeRuntime(),
+			onModelTask: (task) => send("desk:model-task", task),
 			onStatus: (status) => {
 				// Loading the model is heavy work too.
 				working.starting = status.phase === "starting" || status.phase === "verifying";
@@ -260,18 +360,31 @@ if (!app.requestSingleInstanceLock()) {
 				updateBlocker();
 				send("desk:chats", chats);
 			},
-			removeFile: (path) => shell.trashItem(path),
+			removeFile: (path) => {
+				// The development smoke driver supplies a disposable profile. Keep the test
+				// transcript there and never let a test move a real cached model.
+				if (SMOKE && process.env.INHOUSE_SMOKE_TRASH) {
+					if (dirname(path) !== join(app.getPath("userData"), "sessions")) throw new Error("Unexpected smoke deletion.");
+					return rename(path, join(process.env.INHOUSE_SMOKE_TRASH, basename(path)));
+				}
+				return shell.trashItem(path);
+			},
 			onAgentEvent: (chatId, event) => send("desk:agent-event", { chatId, event }),
 		});
 		applyTheme(supervisor.settings.theme);
 		nativeTheme.on("updated", () => window?.setBackgroundColor(windowBackground()));
-		registerIpc(supervisor);
+		const signed = app.isPackaged && __INHOUSE_SIGNED_UPDATES__ && (IS_MAC || process.platform === "win32");
+		const driver = signed ? (require("electron-updater") as typeof import("electron-updater")).autoUpdater : undefined;
+		const updates = new Updates(app.getVersion(), (state) => send("desk:updates", state), driver);
+		registerIpc(supervisor, updates);
+		if (!PACKAGED_SMOKE) void updates.enable(supervisor.settings.autoUpdates);
 		createWindow();
 		void supervisor.start();
+		if (PACKAGED_SMOKE && window) void packagedSmoke(window);
 		// The UI smoke test is built separately and left out of the packaged app.
 		if (SMOKE && window) {
 			const { runUiSmoke } = require(join(__dirname, "smoke-ui.js")) as typeof import("./smoke-ui.ts");
-			void runUiSmoke(window, supervisor);
+			void runUiSmoke(window, supervisor, () => smokeCopy);
 		}
 	});
 

@@ -1,5 +1,10 @@
 appId: io.github.chris4496.inhouse
 productName: Inhouse
+publish:
+  provider: github
+  owner: Chris4496
+  repo: inhouse
+  releaseType: release
 directories:
   output: release
   buildResources: build-resources
@@ -18,6 +23,8 @@ extraResources:
 mac:
   target:
     - target: dmg
+      arch: arm64
+    - target: zip
       arch: arm64
   category: public.app-category.productivity
   hardenedRuntime: true
@@ -39,6 +46,7 @@ win:
       arch: x64
   icon: build-resources/icon.ico
 nsis:
+  artifactName: Inhouse-Setup-${version}-${arch}.${ext}
   oneClick: false
   allowToChangeInstallationDirectory: true
   shortcutName: Inhouse

@@ -9,6 +9,7 @@
 		"includes": [
 			"src/**",
 			"agent/**",
+			"bench/*/*.ts",
 			"scripts/**",
 			"!vendor",
 			"!**/*.snapshot.json"

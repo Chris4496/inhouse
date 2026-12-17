@@ -4,6 +4,8 @@ node_modules/
 /release/
 /.cache/
 /bench/results/
+/bench/hard/results/
+/bench/exports/results/
 # Build output of the vendored pi packages.
 /vendor/pi/packages/*/dist/
 # Copied from vendor/pi-ai-model-data by the bundle script.

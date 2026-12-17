@@ -1,10 +1,12 @@
 import { type ReactNode, useState } from "react";
 import type { AppPlatform } from "../shared/types.ts";
+import { fileName, toolPath } from "./evidence.ts";
+export { fileName } from "./evidence.ts";
 import { platformCopy } from "./platform.ts";
 import type { Item } from "./state.ts";
 import { chip, cn, linkButton } from "./ui.ts";
 
-export function UserMessageBubble({ text, files }: { text: string; files: readonly string[] }) {
+export function UserMessageBubble({ text, files, status }: { text: string; files: readonly string[]; status?(file: string): string }) {
 	return (
 		<div className="self-end rounded-[14px] bg-bubble px-3.5 py-2">
 			{files.length > 0 && (
@@ -12,6 +14,7 @@ export function UserMessageBubble({ text, files }: { text: string; files: readon
 					{files.map((file) => (
 						<span className={cn(chip, "!bg-surface")} key={file} title={file}>
 							<span className="truncate">{fileName(file)}</span>
+							{status && <small className="shrink-0 text-muted">{status(file)}</small>}
 						</span>
 					))}
 				</div>
@@ -19,10 +22,6 @@ export function UserMessageBubble({ text, files }: { text: string; files: readon
 			<p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</p>
 		</div>
 	);
-}
-
-export function fileName(path: string): string {
-	return path.split(/[/\\]/).filter(Boolean).pop() ?? path;
 }
 
 export function Spinner({ className = "size-3.5" }: { className?: string }) {
@@ -104,6 +103,7 @@ function toolLabel(item: ToolItem, platform: AppPlatform): { verb: string; subje
 		item.name === "delete"
 			? (["Deleting", `Moved to the ${trash}:`, "Didn’t delete"] as const)
 			: (TOOL_VERBS[item.name] ?? [item.name, item.name, `Couldn’t run ${item.name}`]);
+	if (item.status === "interrupted") return { verb: `Interrupted · ${item.name} unconfirmed`, subject: fileName(path) };
 	const verb = verbs[item.status === "running" ? 0 : item.status === "done" ? 1 : 2];
 	switch (item.name) {
 		case "read":
@@ -135,17 +135,6 @@ function failureNote(item: ToolItem): string | undefined {
 	return note.length > 200 ? `${note.slice(0, 200)}…` : note;
 }
 
-function isAbsoluteOrHomePath(path: string): boolean {
-	return (
-		path.startsWith("/") ||
-		path.startsWith("\\\\") ||
-		/^[a-zA-Z]:[/\\]/.test(path) ||
-		path === "~" ||
-		path.startsWith("~/") ||
-		path.startsWith("~\\")
-	);
-}
-
 export function ToolRow({
 	item,
 	workspace = "",
@@ -160,15 +149,11 @@ export function ToolRow({
 	const { verb, subject } = toolLabel(item, platform);
 	const path = typeof item.args.path === "string" ? item.args.path : "";
 	const saved = item.name === "write" && item.status === "done" && path;
-	// As pi reads it: a leading @ is dropped, and ~ (the home folder) is left for the app to expand.
-	const typed = path.replace(/^@/, "");
-	const sep = workspace.includes("\\") ? "\\" : "/";
-	const base = workspace.replace(/[/\\]+$/, "");
-	const absolute = isAbsoluteOrHomePath(typed) ? typed : `${base}${sep}${typed}`;
+	const absolute = toolPath(item, workspace);
 	return (
 		<div className="flex items-baseline gap-2 text-[0.9rem] text-muted" data-status={item.status}>
-			<span className={cn("w-4 shrink-0 text-center", item.status === "error" ? "font-bold text-danger" : "text-accent")} aria-hidden="true">
-				{item.status === "running" ? <Spinner /> : item.status === "error" ? "!" : "✓"}
+			<span className={cn("w-4 shrink-0 text-center", item.status === "error" || item.status === "interrupted" ? "font-bold text-danger" : "text-accent")} aria-hidden="true">
+				{item.status === "running" ? <Spinner /> : item.status === "done" ? "✓" : "!"}
 			</span>
 			<span className="min-w-0 [overflow-wrap:anywhere]">
 				{verb}

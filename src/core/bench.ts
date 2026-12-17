@@ -1,335 +1,347 @@
-/**
- * Runs a set of office tasks against one or more catalog models, checks the
- * results and times them.
- *
- *   npm run bench -- --models ling-3.0-tiny-q4,sharp-spark-x2.6-4b-q6 --runs 3
- *
- * The tasks and their checks are data (bench/tasks.json, bench/workspace); see
- * bench/README.md. Like the smoke test this uses build/runtime and never
- * downloads weights: a model that is not on disk is skipped.
- */
-
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir, totalmem } from "node:os";
-import { join, resolve } from "node:path";
-import type { AgentEvent } from "../shared/types.ts";
+/** Local, isolated benchmarks. See bench/README.md for suites, scoring, and comparison. */
+import { execFileSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir, totalmem } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { toolsFor } from "../../agent/extensions/tool-catalog.ts";
+import { fixedWorkspace, resumeExperiment } from "./experiment.ts";
+import { exportsSuite } from "../../bench/exports/suite.ts";
+import { inspectDocuments } from "./artifact-check.ts";
+import { challenge } from "../../bench/hard/suite.ts";
+import type { AgentEvent, DialogResponse } from "../shared/types.ts";
+import { changes, describe, filesIn, fingerprint, fixturePath, holds, outputText, type Suite, type Task } from "./evaluation.ts";
+import { writeFileAtomic } from "./files.ts";
+import { jsonIssue } from "./json-check.ts";
+import { disposableTrash, testProfile } from "./test-profile.ts";
+import { Measurement } from "./measurement.ts";
 import { getModel, modelChoices } from "./models.ts";
 import { Supervisor } from "./supervisor.ts";
+import { report, type ModelResult } from "./report.ts";
 
-type Check =
-	| { reply: string }
-	| { replyLacks: string }
-	| { tool: string }
-	| { maxWords: number }
-	| { file: string; matches: string }
-	| { exists: string }
-	| { gone: string };
-
-interface Task {
-	id: string;
-	title: string;
-	prompt: string;
-	/** Files in the workspace to attach to the message. */
-	attach?: string[];
-	checks: Check[];
+const flags = new Set(["hard", "exports", "list"]);
+const names = new Set(["suite", "seed", "tasks", "tools", "resume", "workspace-key", "thinking", "temperature", "max-output", "sampling-seed", "instructions", "max-continuations", "runs", "timeout", "label", "models", "out"]);
+const args = new Map<string, string>();
+for (let i = 2; i < process.argv.length; i++) {
+	const raw = process.argv[i] ?? "";
+	const name = raw.slice(2);
+	if (!raw.startsWith("--") || (!flags.has(name) && !names.has(name))) throw new Error(`Unknown benchmark option ${raw}`);
+	if (args.has(name)) throw new Error(`Duplicate option ${raw}`);
+	const value = flags.has(name) ? "1" : process.argv[++i];
+	if (!value?.trim() || value.startsWith("--")) throw new Error(`Missing value for ${raw}`);
+	args.set(name, value);
 }
 
-interface Suite {
-	/** Modification times to give files in the workspace, by path. */
-	modified?: Record<string, string>;
-	tasks: Task[];
+const option = (name: string) => args.get(name);
+if (["hard", "exports", "suite"].filter((flag) => args.has(flag)).length > 1) throw new Error("Select one of --hard, --exports or --suite.");
+
+function integer(name: string, fallback: number, min: number, max: number) {
+	const value = Number(option(name) ?? fallback);
+	if (!Number.isSafeInteger(value) || value < min || value > max) throw new Error(`--${name} must be an integer between ${min} and ${max}.`);
+	return value;
 }
 
-interface Outcome {
-	task: string;
-	run: number;
-	passed: boolean;
-	/** Descriptions of the checks that failed. */
-	failed: string[];
-	checks: number;
-	seconds: number;
-	/** Until the first word of the answer appeared, thinking included. */
-	firstWordSeconds?: number;
-	toolCalls: number;
-	toolErrors: number;
-	outputTokens: number;
-	reply: string;
-}
-
-interface ModelResult {
-	id: string;
-	name: string;
-	loadSeconds?: number;
-	skipped?: string;
-	outcomes: Outcome[];
-}
-
-const TASK_TIMEOUT_MS = 6 * 60_000;
-
-function option(name: string): string | undefined {
-	const index = process.argv.indexOf(`--${name}`);
-	return index === -1 ? undefined : process.argv[index + 1];
-}
-
-const suiteDir = resolve(option("suite") ?? "bench");
-const suite = JSON.parse(readFileSync(join(suiteDir, "tasks.json"), "utf8")) as Suite;
+const suiteDir = resolve(option("suite") ?? (args.has("hard") ? "bench/hard" : args.has("exports") ? "bench/exports" : "bench"));
+const seed = integer("seed", 1, 0, 0xffffffff);
+const hard = suiteDir === resolve("bench/hard") ? challenge(seed) : undefined;
+const native = suiteDir === resolve("bench/exports") ? exportsSuite(seed) : undefined;
+const generated = hard ?? native;
+const suite: Suite = generated ?? JSON.parse(readFileSync(join(suiteDir, "tasks.json"), "utf8"));
+const runtimeDir = resolve(process.env.INHOUSE_RUNTIME ?? join("build", "runtime"));
 const only = option("tasks")?.split(",");
 const tasks = suite.tasks.filter((task) => !only || only.includes(task.id));
-const runs = Math.max(1, Number(option("runs") ?? 1));
+if (!tasks.length || (only && new Set(only).size !== only.length) || only?.some((id) => !tasks.some((task) => task.id === id))) throw new Error("Unknown, duplicate or empty task selection.");
+if (args.has("list")) {
+	for (const task of tasks) console.log(`${task.id.padEnd(22)} ${(task.category ?? "office").padEnd(15)} ${task.title}`);
+	process.exit(0);
+}
+const thinking = option("thinking") ?? "default";
+if (!["default", "off", "on"].includes(thinking)) throw new Error("--thinking expects default, off or on.");
+const temperature = option("temperature") === undefined ? undefined : Number(option("temperature"));
+if (temperature !== undefined && (!Number.isFinite(temperature) || temperature < 0 || temperature > 2)) throw new Error("Temperature must be between 0 and 2.");
+const maxOutput = option("max-output") === undefined ? undefined : integer("max-output", 0, 32, 65536);
+const samplingSeed = option("sampling-seed") === undefined ? undefined : integer("sampling-seed", 0, 0, 0x7fffffff);
+const instructionsFile = option("instructions");
+const instructions = instructionsFile ? readFileSync(resolve(instructionsFile), "utf8").trim() : undefined;
+if (instructions !== undefined && (!instructions || instructions.length > 4000 || instructions.includes("\0"))) {
+	throw new Error("Provide 1 to 4,000 characters of plain text in --instructions.");
+}
+const maxContinuations = integer("max-continuations", 3, 0, 3);
+const allowed = toolsFor(false).map((tool) => tool.name);
+const requested = option("tools")?.split(",");
+if (requested && (requested.some((tool) => !allowed.includes(tool)) || new Set(requested).size !== requested.length)) {
+	throw new Error(`Choose distinct local --tools from ${allowed.join(",")}. Web access is disabled.`);
+}
+const tools = requested ? allowed.filter((name) => requested.includes(name)) : undefined;
+const tuning = { thinking, tools, maxOutput, temperature, samplingSeed, maxContinuations, instructionsHash: instructions ? fingerprint(instructions) : undefined };
+const benchEnvironment = {
+	...(tools ? { INHOUSE_BENCH_TOOLS: tools.join(",") } : {}),
+	...(thinking === "default" ? {} : { INHOUSE_BENCH_THINKING: thinking }),
+	...(maxOutput !== undefined ? { INHOUSE_BENCH_MAX_OUTPUT: String(maxOutput) } : {}),
+	...(temperature !== undefined ? { INHOUSE_BENCH_TEMPERATURE: String(temperature) } : {}),
+	...(samplingSeed !== undefined ? { INHOUSE_BENCH_SEED: String(samplingSeed) } : {}),
+};
+const runs = integer("runs", 1, 1, 100);
+const timeout = integer("timeout", 360, 1, 3600) * 1000;
+const label = option("label") ?? "local";
 const modelIds = option("models")?.split(",") ?? modelChoices(totalmem()).map((model) => model.id);
-
-// Everything happens in a throwaway folder, with a home folder of its own so
-// that the delete task fills a pretend Trash instead of the real one. The
-// models are still found where the app and Hugging Face keep them.
+if (new Set(modelIds).size !== modelIds.length || modelIds.some((id) => !getModel(id))) throw new Error("Use distinct catalog model IDs.");
+const out = resolve(option("out") ?? join(suiteDir, "results"));
+const stamp = new Date().toISOString().replaceAll(":", "-");
+const base = join(out, `${stamp}-${label.replace(/[^a-zA-Z0-9_-]/g, "-")}`);
 const root = realpathSync(mkdtempSync(join(tmpdir(), "inhouse-bench-")));
-const workspace = join(root, "workspace");
-const realHome = homedir();
-process.env.HF_HUB_CACHE ??= join(process.env.HF_HOME ?? join(realHome, ".cache", "huggingface"), "hub");
-const appModels =
-	process.platform === "win32"
-		? join(process.env.APPDATA ?? join(realHome, "AppData", "Roaming"), "Inhouse", "models")
-		: process.platform === "darwin"
-			? join(realHome, "Library", "Application Support", "Inhouse", "models")
-			: join(process.env.XDG_CONFIG_HOME ?? join(realHome, ".config"), "Inhouse", "models");
-process.env.HOME = join(root, "home");
-if (process.platform === "win32") process.env.USERPROFILE = join(root, "home");
-mkdirSync(join(root, "home", ".Trash"), { recursive: true });
+let workspace = join(root, "workspace");
+const prepareProfile = testProfile(root);
+
+const python = process.env.INHOUSE_FIXTURE_PYTHON ?? join(runtimeDir, "python", process.platform === "win32" ? "python.exe" : "bin/python3");
+const source = generated ? join(root, "fixtures") : join(suiteDir, "workspace");
+function prepare() {
+	if (generated) {
+		for (const [name, text] of Object.entries(generated.fixtures)) {
+			const target = fixturePath(source, name);
+			mkdirSync(dirname(target), { recursive: true });
+			writeFileSync(target, text);
+		}
+	}
+	if (hard) {
+		execFileSync(python, ["-I", "-B", "-X", "utf8", join(suiteDir, "office.py"), join(source, "operations"), JSON.stringify(hard.office)]);
+	}
+	if (native) return fingerprint([native, readFileSync(join(suiteDir, "probe.py"), "utf8")]);
+	const fixtures = filesIn(source);
+	return fingerprint(hard ? [hard, readFileSync(join(suiteDir, "office.py"), "utf8")] : [suite, [...fixtures].sort()]);
+}
 
 function resetWorkspace(): void {
-	rmSync(workspace, { recursive: true, force: true });
-	cpSync(join(suiteDir, "workspace"), workspace, { recursive: true });
+	// Keep the directory itself stable while it is an agent's working directory on Windows.
+	mkdirSync(workspace, { recursive: true });
+	for (const name of readdirSync(workspace)) rmSync(join(workspace, name), { recursive: true, force: true, maxRetries: 4 });
+	cpSync(source, workspace, { recursive: true });
 	for (const [path, time] of Object.entries(suite.modified ?? {})) {
 		const when = new Date(time);
-		utimesSync(join(workspace, path), when, when);
+		utimesSync(fixturePath(workspace, path), when, when);
 	}
 }
 
-interface Run {
-	started: number;
-	reply: string;
-	firstWord?: number;
-	tools: Array<{ name: string; isError?: boolean }>;
-	outputTokens: number;
+interface Active {
+	chatId: string;
+	task: Task;
+	measurement: Measurement;
 	settle(): void;
 }
 
-function describe(check: Check): string {
-	if ("reply" in check) return `the reply has /${check.reply}/`;
-	if ("replyLacks" in check) return `the reply does not have /${check.replyLacks}/`;
-	if ("tool" in check) return `used the ${check.tool} tool`;
-	if ("maxWords" in check) return `the reply is at most ${check.maxWords} words`;
-	if ("file" in check) return `${check.file} has /${check.matches}/`;
-	if ("exists" in check) return `${check.exists} is still there`;
-	return `${check.gone} is gone`;
-}
-
-function holds(check: Check, run: Run): boolean {
-	const matches = (pattern: string, text: string) => new RegExp(pattern, "i").test(text);
-	if ("reply" in check) return matches(check.reply, run.reply);
-	if ("replyLacks" in check) return !matches(check.replyLacks, run.reply);
-	if ("tool" in check) return run.tools.some((tool) => !tool.isError && matches(`^(${check.tool})$`, tool.name));
-	if ("maxWords" in check) return run.reply.trim().split(/\s+/).length <= check.maxWords;
-	if ("file" in check) {
-		const path = join(workspace, check.file);
-		return existsSync(path) && matches(check.matches, readFileSync(path, "utf8"));
-	}
-	if ("exists" in check) return existsSync(join(workspace, check.exists));
-	return !existsSync(join(workspace, check.gone));
-}
-
-async function benchModel(id: string): Promise<ModelResult> {
+const results: ModelResult[] = modelIds.map((id) => {
 	const model = getModel(id);
-	if (!model) return { id, name: id, skipped: "not in the catalog", outcomes: [] };
-	const result: ModelResult = { id, name: model.name, outcomes: [] };
+	if (!model) throw new Error("Unknown model");
+	return { id, name: model.name, weights: model.weights.sha256, contextWindow: model.contextWindow, outcomes: [] };
+});
+const meta = {
+	scoringVersion: 3, suite: generated?.version ?? "office", seed: generated ? seed : undefined, suiteHash: "", label, runs,
+	tasks: tasks.map((task) => task.id), timeoutSeconds: timeout / 1000, platform: process.platform, arch: process.arch,
+	memoryGiB: Math.round(totalmem() / 1024 ** 3), engine: readFileSync(join(runtimeDir, "llama", "VERSION"), "utf8").trim(),
+	promptDate: new Date().toLocaleDateString("sv-SE"), workspaceHash: "",
+	contextOverride: process.env.INHOUSE_CONTEXT, tuning, harnessHash: "", results,
+};
 
+// Preserve the last fully graded attempt. Never score the partial reply visible at Ctrl+C.
+const cancellation = new AbortController();
+const signal = cancellation.signal;
+let interruptCode: number | undefined;
+function cancel(code: number) {
+	if (signal.aborted) return;
+	interruptCode = code;
+	cancellation.abort(new Error(`Stopped. Resume with the same options and --resume "${base}.json".`));
+}
+process.once("SIGINT", () => cancel(130));
+process.once("SIGTERM", () => cancel(143));
+
+function save() {
+	writeFileAtomic(`${base}.json`, JSON.stringify(meta, undefined, "\t"), { mode: 0o600 });
+}
+
+async function benchModel(result: ModelResult) {
+	const { id } = result;
+	if (result.outcomes.length === tasks.length * runs) {
+		console.log(`  Keeping all ${result.outcomes.length} completed attempts.`);
+		return;
+	}
 	const dataDir = join(root, `data-${id}`);
-	mkdirSync(dataDir, { recursive: true });
-	if (existsSync(appModels)) symlinkSync(appModels, join(dataDir, "models"));
+	prepareProfile(dataDir);
 	resetWorkspace();
 
-	let current: Run | undefined;
+	let current: Active | undefined;
 	process.env.INHOUSE_MODEL = id;
 	const supervisor: Supervisor = new Supervisor({
-		runtimeDir: resolve(process.env.INHOUSE_RUNTIME ?? join("build", "runtime")),
-		dataDir,
-		defaultWorkspace: workspace,
-		node: { command: process.execPath, env: {} },
-		onStatus: () => {},
-		onSettings: () => {},
-		onChats: () => {},
+		runtimeDir, dataDir, defaultWorkspace: workspace, node: { command: process.execPath, env: { ...benchEnvironment, ...disposableTrash(root) } },
+		benchmark: { instructions, maxContinuations },
+		onStatus: () => {}, onSettings: () => {}, onChats: () => {},
 		removeFile: async (path) => rmSync(path),
 		onAgentEvent: (chatId: string, event: AgentEvent) => {
-			const run = current;
-			if (!run) return;
-			if (event.type === "message_update") {
-				const delta = event.assistantMessageEvent as { type: string; delta?: string };
-				if (delta.type === "text_delta" && delta.delta) {
-					if (delta.delta.trim()) run.firstWord ??= Date.now();
-					run.reply += delta.delta;
+			const active = current;
+			if (!active || active.chatId !== chatId) return;
+			const { task, measurement } = active;
+			measurement.record(event);
+			if (event.type === "extension_ui_request" && typeof event.id === "string") {
+				if (event.method === "notify") return;
+				if (event.method === "confirm" && task.confirm === "stop") {
+					void supervisor.stopReply(chatId).catch(() => active.settle());
+					return;
 				}
-			} else if (event.type === "message_end") {
-				const message = event.message as { role?: string; usage?: { output?: number } };
-				if (message.role === "assistant") run.outputTokens += message.usage?.output ?? 0;
-			} else if (event.type === "tool_execution_start") {
-				// What the model wrote before a tool call is not the answer.
-				run.reply = "";
-				run.firstWord = undefined;
-				run.tools.push({ name: event.toolName as string });
-			} else if (event.type === "tool_execution_end") {
-				const tool = run.tools.at(-1);
-				if (tool) tool.isError = event.isError as boolean;
-			} else if (event.type === "extension_ui_request") {
-				// The user's part: yes to a confirmation, no answer to a question.
-				const answer = event.method === "confirm" ? { confirmed: true } : { cancelled: true as const };
-				supervisor.answerDialog(chatId, event.id as string, answer);
-			} else if (event.type === "agent_settled") {
-				run.settle();
-			}
+				let answer: DialogResponse = { cancelled: true };
+				if (event.method === "confirm") answer = { confirmed: task.confirm !== "decline" };
+				if (event.method === "select" && task.choose && Array.isArray(event.options) && event.options.includes(task.choose)) {
+					answer = { value: task.choose };
+					measurement.answered++;
+				}
+				supervisor.answerDialog(chatId, event.id, answer);
+			} else if (event.type === "agent_settled" || event.type === "desk_stopped") active.settle();
 		},
 	});
 
+	let shutdown: Promise<void> | undefined;
+	const close = () => { shutdown ??= supervisor.shutdown(); return shutdown; };
+	const stop = () => {
+		current?.settle();
+		void close().catch(() => {});
+	};
+	signal.addEventListener("abort", stop, { once: true });
+
+	async function send(task: Task, m: Measurement, text: string, files: string[]) {
+		signal.throwIfAborted();
+		const chatId = supervisor.chats().foreground;
+		if (!chatId) throw new Error("No chat is on screen.");
+		m.startTurn();
+		let timer: NodeJS.Timeout | undefined;
+		let fallback: NodeJS.Timeout | undefined;
+		try {
+			await new Promise<void>((done, fail) => {
+				current = { chatId, task, measurement: m, settle: done };
+				timer = setTimeout(() => {
+					m.issues.push("time budget exhausted");
+					void supervisor.stopReply(chatId).catch(() => {});
+					fallback = setTimeout(() => fail(new Error("Agent did not settle after Stop")), 10_000);
+				}, Math.max(1, timeout - (Date.now() - m.started)));
+				supervisor.prompt(chatId, text, files).catch(fail);
+			});
+		} finally {
+			clearTimeout(timer);
+			clearTimeout(fallback);
+			current = undefined;
+		}
+		signal.throwIfAborted();
+		m.replies.push(m.reply.trim());
+	}
+
 	try {
 		const loading = Date.now();
+		signal.throwIfAborted();
 		await supervisor.start();
+		signal.throwIfAborted();
 		if (supervisor.status.phase !== "ready") {
+			if (result.outcomes.length) throw new Error(`Could not load ${id} to finish the checkpoint.`);
 			result.skipped = supervisor.status.phase === "needs-model" ? "not downloaded" : JSON.stringify(supervisor.status);
-			return result;
+			console.log(`  skipped: ${result.skipped}`);
+			return;
 		}
 		result.loadSeconds = (Date.now() - loading) / 1000;
-		// The tasks are about files; searching the web would only add noise to the timings.
 		supervisor.setWeb(false);
-
+		let reuse = result.outcomes.length;
+		if (reuse) console.log(`  Keeping ${reuse} completed attempts.`);
 		for (let run = 1; run <= runs; run++) {
 			for (const task of tasks) {
+				if (reuse > 0) { reuse--; continue; }
 				resetWorkspace();
+				const before = filesIn(workspace);
 				await supervisor.newChat();
-				const chatId = supervisor.chats().foreground;
-				if (!chatId) throw new Error("No chat is on screen.");
+				const m = new Measurement(workspace);
+				try {
+					await send(task, m, task.prompt, (task.attach ?? []).map((name) => fixturePath(workspace, name)));
+					if (!m.issues.length && task.followUp) {
+						if (task.reopen) {
+							const list = supervisor.chats();
+							const saved = list.chats.find((entry) => entry.id === list.foreground);
+							if (!saved?.path || !existsSync(saved.path)) throw new Error("Chat was not persisted before reopen");
+							await supervisor.newChat();
+							await supervisor.openChat(saved.key);
+						}
+						await send(task, m, task.followUp, []);
+					}
+				} catch (error) {
+					signal.throwIfAborted();
+					m.issues.push(error instanceof Error ? error.message : String(error));
+					if (supervisor.chats().chats.some((chat) => chat.running)) {
+						const key = supervisor.chats().chats.find((chat) => chat.running)?.key;
+						if (key) await supervisor.deleteChat(key);
+					}
+				}
 
-				let timedOut = false;
-				const state = await new Promise<Run>((done, fail) => {
-					const started: Run = { started: Date.now(), reply: "", tools: [], outputTokens: 0, settle: () => done(started) };
-					current = started;
-					const timer = setTimeout(() => {
-						timedOut = true;
-						void supervisor.stopReply(chatId);
-					}, TASK_TIMEOUT_MS);
-					started.settle = () => {
-						clearTimeout(timer);
-						done(started);
-					};
-					supervisor.prompt(chatId, task.prompt, (task.attach ?? []).map((file) => join(workspace, file))).catch(fail);
+				signal.throwIfAborted();
+				const metrics = m.metrics();
+				const changed = changes(before, filesIn(workspace));
+				const artifacts = inspectDocuments(workspace, task.checks, python);
+				const evidence = { workspace, changed, tools: m.tools, reply: metrics.reply, replies: metrics.replies, artifacts };
+				const unmet = task.checks.filter((check) => !holds(check, evidence));
+				const failures = unmet.map(describe);
+				const jsonIssues = unmet.flatMap((check) => "json" in check ?
+					jsonIssue(check.json, outputText(evidence, check.path), check.path) ?? [] : []);
+				if (task.confirm && !m.confirmations) m.issues.push("expected a confirmation");
+				if (task.choose && !m.answered) m.issues.push("the requested choice was not presented and selected");
+				for (const [path, inspected] of Object.entries(artifacts)) {
+					if (inspected.error) m.issues.push(`${path} — ${inspected.error}`);
+				}
+				const failed = [...m.issues, ...failures];
+				result.outcomes.push({
+					task: task.id, category: task.category ?? "office", run, passed: !failed.length, failed,
+					checks: task.checks.length, met: task.checks.length - failures.length, changed, jsonIssues, ...metrics,
 				});
-				const seconds = (Date.now() - state.started) / 1000;
-				current = undefined;
-
-				const failed = task.checks.filter((check) => !holds(check, state)).map(describe);
-				if (timedOut) failed.unshift(`finished within ${TASK_TIMEOUT_MS / 60_000} minutes`);
-				const outcome: Outcome = {
-					task: task.id,
-					run,
-					passed: failed.length === 0,
-					failed,
-					checks: task.checks.length,
-					seconds,
-					firstWordSeconds: state.firstWord ? (state.firstWord - state.started) / 1000 : undefined,
-					toolCalls: state.tools.length,
-					toolErrors: state.tools.filter((tool) => tool.isError).length,
-					outputTokens: state.outputTokens,
-					reply: state.reply.trim(),
-				};
-				result.outcomes.push(outcome);
-				console.log(`  ${outcome.passed ? "PASS" : "FAIL"} ${task.id.padEnd(14)} ${seconds.toFixed(1).padStart(6)}s  ${state.tools.length} tool calls${runs > 1 ? `  (run ${run})` : ""}`);
+				console.log(`  ${!failed.length ? "PASS" : "FAIL"} ${task.id.padEnd(21)} ${metrics.seconds.toFixed(1)}s  ${metrics.toolCalls} calls  ${metrics.providerTurns} turns  (run ${run})`);
 				for (const reason of failed) console.log(`         not met: ${reason}`);
-				// The chat is marked free a moment after its reply settles.
-				while (supervisor.chats().chats.some((chat) => chat.running)) await new Promise((done) => setTimeout(done, 50));
+				save();
 			}
 		}
 	} finally {
-		await supervisor.shutdown();
+		signal.removeEventListener("abort", stop);
+		await close();
 	}
-	return result;
 }
 
-const median = (values: number[]): number => {
-	const sorted = [...values].sort((a, b) => a - b);
-	const middle = Math.floor(sorted.length / 2);
-	return sorted.length === 0 ? 0 : sorted.length % 2 ? (sorted[middle] ?? 0) : ((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2;
-};
-const seconds = (value: number): string => `${value.toFixed(1)}s`;
-
-function report(results: ModelResult[]): string {
-	const ran = results.filter((result) => !result.skipped);
-	const lines = [`# Inhouse benchmark`, "", `${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC · ${tasks.length} tasks · ${runs} run${runs > 1 ? "s" : ""} each · ${Math.round(totalmem() / 1024 ** 3)} GB of memory`, ""];
-	for (const result of results.filter((entry) => entry.skipped)) lines.push(`${result.name} was skipped: ${result.skipped}.`, "");
-
-	lines.push("## Summary", "", `| | ${ran.map((result) => result.name).join(" | ")} |`, `| --- | ${ran.map(() => "---").join(" | ")} |`);
-	const row = (label: string, value: (result: ModelResult) => string) => lines.push(`| ${label} | ${ran.map(value).join(" | ")} |`);
-	row("Tasks passed", (result) => {
-		const passed = result.outcomes.filter((outcome) => outcome.passed).length;
-		return `${passed} of ${result.outcomes.length} (${Math.round((100 * passed) / result.outcomes.length)}%)`;
-	});
-	row("Checks met", (result) => {
-		const all = result.outcomes.reduce((sum, outcome) => sum + outcome.checks, 0);
-		const met = all - result.outcomes.reduce((sum, outcome) => sum + outcome.failed.length, 0);
-		return `${Math.round((100 * met) / all)}%`;
-	});
-	row("Time per task, median", (result) => seconds(median(result.outcomes.map((outcome) => outcome.seconds))));
-	row("Time for all tasks, per run", (result) => seconds(result.outcomes.reduce((sum, outcome) => sum + outcome.seconds, 0) / runs));
-	row("Wait for the first word, median", (result) => seconds(median(result.outcomes.flatMap((outcome) => (outcome.firstWordSeconds === undefined ? [] : [outcome.firstWordSeconds])))));
-	row("Tokens written per second, tool time included", (result) => {
-		const total = result.outcomes.reduce((sum, outcome) => sum + outcome.seconds, 0);
-		return (result.outcomes.reduce((sum, outcome) => sum + outcome.outputTokens, 0) / total).toFixed(1);
-	});
-	row("Tool calls refused or failed", (result) => String(result.outcomes.reduce((sum, outcome) => sum + outcome.toolErrors, 0)));
-	row("Tool calls per task, median", (result) => String(median(result.outcomes.map((outcome) => outcome.toolCalls))));
-	row("Time to load", (result) => seconds(result.loadSeconds ?? 0));
-
-	lines.push("", "## By task", "", "Passes out of runs, and the median time.", "", `| Task | ${ran.map((result) => result.name).join(" | ")} |`, `| --- | ${ran.map(() => "---").join(" | ")} |`);
-	for (const task of tasks) {
-		const cells = ran.map((result) => {
-			const outcomes = result.outcomes.filter((outcome) => outcome.task === task.id);
-			return `${outcomes.filter((outcome) => outcome.passed).length}/${outcomes.length} · ${seconds(median(outcomes.map((outcome) => outcome.seconds)))}`;
-		});
-		lines.push(`| ${task.title} | ${cells.join(" | ")} |`);
-	}
-
-	lines.push("", "## Failures", "");
-	let any = false;
-	for (const result of ran) {
-		for (const outcome of result.outcomes.filter((entry) => !entry.passed)) {
-			any = true;
-			lines.push(`- **${result.name}**, ${outcome.task}, run ${outcome.run}: ${outcome.failed.join("; ")}`);
-		}
-	}
-	if (!any) lines.push("None.");
-	return `${lines.join("\n")}\n`;
-}
-
-async function main(): Promise<void> {
-	const results: ModelResult[] = [];
+async function main() {
+	let fixed: ReturnType<typeof fixedWorkspace> | undefined;
 	try {
-		for (const id of modelIds) {
-			console.log(`\n${getModel(id)?.name ?? id}`);
-			const result = await benchModel(id);
-			if (result.skipped) console.log(`  skipped: ${result.skipped}`);
-			results.push(result);
+		const key = option("workspace-key");
+		if (key) {
+			fixed = fixedWorkspace(realpathSync(tmpdir()), key);
+			workspace = fixed.path;
 		}
+		meta.workspaceHash = fingerprint(workspace);
+		mkdirSync(out, { recursive: true });
+		meta.suiteHash = prepare();
+		meta.harnessHash = fingerprint([readFileSync(__filename, "utf8"), [...filesIn(join(runtimeDir, "agent", "extensions"))].sort()]);
+		const resume = option("resume");
+		if (resume) {
+			const saved = JSON.parse(readFileSync(resolve(resume), "utf8"));
+			const restored = resumeExperiment(meta, saved, new Map(tasks.map((task) => [task.id, task.checks.length])));
+			results.splice(0, results.length, ...restored);
+			if (results.every((model) => model.outcomes.length === tasks.length * runs)) throw new Error("The checkpoint is already complete. Use bench:report to view it.");
+		}
+		save();
+		console.log(`Inference overrides ${JSON.stringify(tuning)}`);
+		console.log(`${meta.suite} · ${label} · ${tasks.length} tasks · ${runs} runs · ${base}.json`);
+		for (const result of results) {
+			console.log(`\n${result.name}`);
+			await benchModel(result);
+			signal.throwIfAborted();
+			save();
+		}
+		if (results.every((entry) => entry.skipped)) throw new Error("No models ran. Check the installed weights.");
+		const summary = report(meta);
+		writeFileAtomic(`${base}.md`, summary, { mode: 0o600 });
+		console.log(`\n${summary}\nSaved to ${base}.md and .json`);
 	} finally {
-		rmSync(root, { recursive: true, force: true });
+		try { fixed?.remove(); }
+		finally { rmSync(root, { recursive: true, force: true, maxRetries: 4 }); }
 	}
-	const text = report(results);
-	const out = join(suiteDir, "results");
-	mkdirSync(out, { recursive: true });
-	const stamp = new Date().toISOString().slice(0, 19).replaceAll(":", "-");
-	writeFileSync(join(out, `${stamp}.md`), text);
-	writeFileSync(join(out, `${stamp}.json`), JSON.stringify({ runs, results }, undefined, "\t"));
-	console.log(`\n${text}\nSaved to ${join(out, `${stamp}.md`)} (replies are in the .json next to it).`);
 }
 
-main()
-	.then(() => process.exit(0))
-	.catch((error: unknown) => {
-		console.error(error);
-		process.exit(1);
-	});
+main().then(() => process.exit(0)).catch((error: unknown) => {
+	console.error(signal.aborted ? signal.reason.message : error);
+	process.exit(interruptCode ?? 1);
+});

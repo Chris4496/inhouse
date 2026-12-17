@@ -9,6 +9,7 @@ export async function fileRevision(path: string): Promise<string> {
 export interface SourceText {
 	source: string;
 	text: string;
+	warning?: string;
 }
 
 interface Entry extends SourceText {

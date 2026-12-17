@@ -16,10 +16,20 @@
 		"test:core": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/test-core.mjs",
 		"test:guard": "node scripts/test-guard.mjs",
 		"test:tools": "node scripts/test-tools.mjs",
+		"test:agent": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/test-agent.mjs",
+		"test:supervisor": "node scripts/test-supervisor.mjs",
+		"test:ui": "npm run build && node scripts/test-ui.cjs",
+		"test:bench": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/test-bench.mjs && node scripts/test-bench-cli.mjs",
+		"test:documents": "node scripts/test-documents.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/test-exports.mjs",
 		"start": "npm run build && electron .",
 		"smoke": "npm run build && node dist/smoke.js",
 		"bench": "npm run build && node dist/bench.js",
-		"smoke:ui": "npm run build && INHOUSE_SMOKE=1 electron .",
+		"bench:hard": "npm run build && node dist/bench.js --hard",
+		"bench:exports": "npm run build && node dist/bench.js --exports",
+		"bench:report": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/bench-report.mjs",
+		"bench:compare": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/compare-bench.mjs",
+		"smoke:ui": "npm run build && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/smoke-ui.mjs",
+		"smoke:packaged": "node scripts/smoke-packaged.mjs",
 		"pack": "npm run build && electron-builder --dir",
 		"dist": "npm run build && electron-builder"
 	},
@@ -29,10 +39,11 @@
 		"@types/node": "24.19.2",
 		"@types/react": "19.3.0",
 		"@types/react-dom": "19.3.0",
-		"dompurify": "3.4.17",
+		"dompurify": "3.5.1",
 		"electron": "44.10.2",
 		"electron-builder": "26.18.0",
 		"esbuild": "0.28.2",
+		"js-yaml": "4.3.2",
 		"marked": "18.1.0",
 		"react": "19.3.0",
 		"react-dom": "19.3.0",
@@ -40,9 +51,14 @@
 		"typescript": "7.0.2"
 	},
 	"overrides": {
-		"minimatch@>=7 <11.0.1": "11.0.1"
+		"minimatch@>=7 <11.0.8": "11.0.13",
+		"semver@>=7 <7.8.6": "7.8.6",
+		"tar@^7": "8.1.9"
 	},
 	"engines": {
 		"node": ">=22.19.0"
+	},
+	"dependencies": {
+		"electron-updater": "6.8.11"
 	}
 }

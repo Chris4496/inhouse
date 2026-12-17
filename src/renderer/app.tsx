@@ -1,81 +1,23 @@
-import { type DragEvent, Fragment, type KeyboardEvent, useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { type DragEvent, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import type { AppPlatform, ChatList, ChatSummary, DeskApi, DialogResponse, Settings, Status } from "../shared/types.ts";
-import { fileName, Spinner, Steps, ToolRow, UserMessageBubble } from "./chat-elements.tsx";
-import { ArrowUpIcon, ComposeIcon, DeleteChatDialog, FolderIcon, GlobeIcon, ModelPicker, PlusIcon, ProjectPicker, Sidebar, SidebarIcon, StopIcon } from "./chrome.tsx";
-import { DialogSheet, Logo, Markdown, MessageMeta, readableText, Setup, Thought, useSlidingText } from "./components.tsx";
+import type { AppPlatform, ChatList, ChatSummary, DeskApi, DialogResponse, Settings, Status, UpdateState } from "../shared/types.ts";
+import { fileName } from "./chat-elements.tsx";
+import { ComposeIcon, DeleteChatDialog, FolderIcon, ModelPicker, ProjectPicker, SidebarIcon } from "./chrome.tsx";
+import { DialogSheet, Logo, Setup, useSlidingText } from "./components.tsx";
+import { Conversation } from "./conversation.tsx";
+import { Composer } from "./composer.tsx";
+import { blank, draftsReducer } from "./drafts.ts";
+import { UpdatePanel } from "./updates.tsx";
+import { Models } from "./models.tsx";
+import { Sidebar } from "./sidebar.tsx";
 import { platformCopy } from "./platform.ts";
 import { type ChatAction, type ChatState, chatReducer, chatsReducer, initialChat, type Item } from "./state.ts";
-import { button, card, chip, cn, ghostButton, iconButton, primaryButton } from "./ui.ts";
+import { button, cn, ghostButton, iconButton, primaryButton } from "./ui.ts";
 
 declare global {
 	interface Window {
 		desk: DeskApi;
 	}
-}
-
-type UserItem = Extract<Item, { kind: "user" }>;
-type AssistantItem = Extract<Item, { kind: "assistant" }>;
-/** One line of a turn: an assistant message's reasoning, its text, or a tool step or notice. */
-type Piece = { part: "thought" | "text"; item: AssistantItem } | { part: "other"; item: Exclude<Item, { kind: "user" | "assistant" }> };
-interface Turn {
-	key: string;
-	user?: UserItem;
-	/** What the assistant did before its closing reply: reasoning, tools, remarks along the way. */
-	steps: Piece[];
-	/** The closing reply, once it has started. */
-	reply?: AssistantItem;
-	/** Anything after the reply, such as "Stopped." */
-	after: Piece[];
-}
-
-/**
- * Splits the conversation into turns, each a message from the user, the steps
- * the assistant took, and its closing reply: the last text with no tool call after it.
- */
-function toTurns(items: Item[]): Turn[] {
-	const turns: Turn[] = [];
-	let user: UserItem | undefined;
-	let pieces: Piece[] = [];
-	const close = () => {
-		if (user || pieces.length > 0) {
-			let final = pieces.findLastIndex((piece) => piece.part === "text" && !piece.item.callsTool && readableText(piece.item.text) !== "");
-			if (final !== -1 && pieces.slice(final + 1).some((piece) => piece.item.kind === "tool")) final = -1;
-			const reply = pieces[final];
-			turns.push({
-				key: user?.id ?? pieces[0]?.item.id ?? "",
-				user,
-				steps: reply ? pieces.slice(0, final) : pieces,
-				reply: reply?.part === "text" ? reply.item : undefined,
-				after: reply ? pieces.slice(final + 1) : [],
-			});
-		}
-		pieces = [];
-	};
-	for (const item of items) {
-		if (item.kind === "user") {
-			close();
-			user = item;
-		} else if (item.kind === "assistant") {
-			if (item.thinking || item.thought) pieces.push({ part: "thought", item });
-			if (readableText(item.text) || (!item.done && !item.thinking)) pieces.push({ part: "text", item });
-		} else {
-			pieces.push({ part: "other", item });
-		}
-	}
-	close();
-	return turns;
-}
-
-/**
- * The one line the steps fold into, such as "Used 3 tools". It never starts
- * with "Thought", so it reads apart from the reasoning lines inside it.
- */
-function stepsLabel(steps: Piece[]): string {
-	const tools = steps.filter((piece) => piece.item.kind === "tool").length;
-	if (tools > 0) return `Used ${tools} ${tools === 1 ? "tool" : "tools"}`;
-	const thoughts = steps.filter((piece) => piece.part === "thought").length;
-	return thoughts > 1 ? `Reasoned in ${thoughts} parts` : "Show steps";
 }
 
 interface Starter {
@@ -124,11 +66,18 @@ function readCollapsed(): boolean {
 
 function App() {
 	const [status, setStatus] = useState<Status>({ phase: "checking" });
-	const [settings, setSettings] = useState<Settings>({ workspace: "", web: true, theme: "system", fullAccess: false, model: "" });
-	const [chats, setChats] = useState<ChatList>({ chats: [], foregroundCwd: "" });
+	const [settings, setSettings] = useState<Settings>({ workspace: "", web: false, autoUpdates: false, theme: "system", fullAccess: false, rememberFullAccess: false, model: "" });
+	const [chats, setChats] = useState<ChatList>({ chats: [], foregroundCwd: "", grants: [] });
 	const [conversations, dispatchChats] = useReducer(chatsReducer, {});
-	const [draft, setDraft] = useState("");
-	const [files, setFiles] = useState<string[]>([]);
+	const [drafts, changeDraft] = useReducer(draftsReducer, {});
+	const keys = useRef(new Map<string, string>());
+	const sending = useRef(false);
+	const foregroundId = useRef<string>(undefined);
+	const [models, setModels] = useState(false);
+	const [updates, setUpdates] = useState<UpdateState>({ phase: "unavailable", version: "" });
+	const [showUpdates, setShowUpdates] = useState(false);
+	const [find, setFind] = useState(false);
+	const [error, setError] = useState<string>();
 	const [dragging, setDragging] = useState(false);
 	const dragDepth = useRef(0);
 	const [collapsed, setCollapsed] = useState(readCollapsed);
@@ -147,6 +96,7 @@ function App() {
 	const pinned = useRef(true);
 
 	useEffect(() => {
+		void window.desk.updateState().then(setUpdates);
 		void window.desk.getSnapshot().then((snapshot) => {
 			setStatus(snapshot.status);
 			setSettings(snapshot.settings);
@@ -156,6 +106,7 @@ function App() {
 		});
 		const unsubscribe = [
 			window.desk.onStatus(setStatus),
+			window.desk.onUpdates(setUpdates),
 			window.desk.onSettings(setSettings),
 			window.desk.onChats(setChats),
 			window.desk.onFullscreen(setFullscreen),
@@ -190,8 +141,35 @@ function App() {
 
 	const ready = status.phase === "ready";
 	const chatId = chats.foreground;
+	foregroundId.current = chatId;
+	const active = chatId ? chats.chats.find((entry) => entry.id === chatId) : undefined;
+	const draftKey = active?.key ?? `new:${chats.foregroundCwd}`;
+	const { text: draft, files } = drafts[draftKey] ?? blank;
+	const setDraft = (text: string) => changeDraft({ type: "text", key: draftKey, text });
+	// A first message gives a draft a durable session path. A chat reopened
+	// later has a different live id but the same path.
+	useLayoutEffect(() => {
+		const bind = (id: string, key: string) => {
+			const previous = keys.current.get(id);
+			if (previous && previous !== key) changeDraft({ type: "move", key: previous, to: key });
+			keys.current.set(id, key);
+		};
+		const live = new Set<string>();
+		for (const entry of chats.chats) {
+			if (!entry.id) continue;
+			bind(entry.id, entry.key);
+			live.add(entry.id);
+		}
+		// A rejected first send can also move back from a temporary session to a blank chat.
+		if (chatId) {
+			live.add(chatId);
+			bind(chatId, draftKey);
+		}
+		if (!sending.current) for (const id of keys.current.keys()) if (!live.has(id)) keys.current.delete(id);
+	}, [chats, chatId, draftKey]);
 	const chat = preview?.chat ?? ((chatId && conversations[chatId]) || initialChat);
 	// Only one chat replies at a time; the others can be read meanwhile.
+	const question = chats.chats.find((entry) => entry.waiting && entry.id !== chatId);
 	const busyElsewhere = chats.chats.some((entry) => entry.running && entry.id !== chatId);
 	const dispatch = useCallback(
 		(action: ChatAction) => {
@@ -225,6 +203,7 @@ function App() {
 	// Switching chats lands at the latest message, ready to type.
 	useEffect(() => {
 		pinned.current = true;
+		setFind(false);
 		if (chatId) input.current?.focus();
 	}, [chatId]);
 
@@ -262,23 +241,34 @@ function App() {
 	}, []);
 
 	const send = useCallback(
-		async (text: string, attached: string[]) => {
+		async (text: string, attached: string[], preserveDraft = false): Promise<boolean> => {
 			const message = text.trim();
-			if (!message || chat.busy || busyElsewhere || !ready || !chatId || preview) return;
+			if (!message || chat.busy || busyElsewhere || !ready || !chatId || opening || sending.current || foregroundId.current !== chatId) return false;
+			sending.current = true;
 			pinned.current = true;
 			dispatch({ type: "user", text: message, files: attached, at: Date.now() });
-			setDraft("");
-			setFiles([]);
+			if (!preserveDraft) changeDraft({ type: "clear", key: draftKey });
 			try {
 				await window.desk.prompt(chatId, message, attached);
+				return true;
 			} catch (error) {
+				if (!preserveDraft) changeDraft({ type: "restore", key: keys.current.get(chatId) ?? draftKey, draft: { text, files: attached } });
 				dispatch({ type: "failed", text: error instanceof Error ? error.message : "The message could not be sent." });
+				return false;
+			} finally {
+				sending.current = false;
 			}
 		},
-		[chat.busy, busyElsewhere, ready, chatId, preview, dispatch],
+		[chat.busy, busyElsewhere, ready, chatId, opening, dispatch, draftKey],
 	);
 
-	const addFiles = (paths: string[]) => setFiles((current) => [...new Set([...current, ...paths.filter(Boolean)])]);
+	const resubmit = useCallback((text: string, files: string[]) => send(text, files, true), [send]);
+	const addFiles = (paths: string[]) => changeDraft({ type: "add", key: (chatId && keys.current.get(chatId)) || draftKey, paths });
+	const loadEarlier = useCallback(async (before: string) => {
+		if (!chatId || !active?.path) return;
+		const page = await window.desk.olderChat(active.path, before);
+		if (foregroundId.current === chatId) dispatch({ type: "prepend", ...page, expected: before });
+	}, [active?.path, chatId, dispatch]);
 
 	const runStarter = async (starter: Starter) => {
 		if (!starter.files) {
@@ -287,6 +277,7 @@ function App() {
 			return;
 		}
 		const picked = files.length < starter.files ? await window.desk.pickFiles() : [];
+		if (foregroundId.current !== chatId || openingKey.current) { addFiles(picked); return; }
 		const attached = [...new Set([...files, ...picked])];
 		if (attached.length === 0) return;
 		if (attached.length < starter.files) {
@@ -299,17 +290,11 @@ function App() {
 		await send(starter.prompt, attached);
 	};
 
-	const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-		if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-			event.preventDefault();
-			void send(draft, files);
-		}
-	};
-
 	const onDrop = (event: DragEvent) => {
 		event.preventDefault();
 		dragDepth.current = 0;
 		setDragging(false);
+		if (!ready || !chatId || opening) return;
 		addFiles([...event.dataTransfer.files].map((file) => window.desk.pathForFile(file)));
 	};
 
@@ -321,9 +306,7 @@ function App() {
 
 	// A reply in progress keeps going in the background when the user moves to another chat.
 	const newChat = useCallback(async () => {
-		setFiles([]);
-		await window.desk.newChat();
-		input.current?.focus();
+		try { await window.desk.newChat(); input.current?.focus(); } catch { setError("Could not start a new chat. Try again."); }
 	}, []);
 
 	// Keyboard shortcuts: Cmd/Ctrl+N for a new chat, Cmd/Ctrl+B for the sidebar.
@@ -332,9 +315,14 @@ function App() {
 			const mod = platform === "mac" ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
 			if (!mod || event.altKey || event.shiftKey) return;
 			const key = event.key.toLowerCase();
+			if (document.querySelector("dialog[open], [aria-modal=true]")) return;
 			if (key === "n" && ready) {
 				event.preventDefault();
 				void newChat();
+			} else if (key === "f" && ready && !empty) {
+				event.preventDefault();
+				setFind(true);
+				document.querySelector<HTMLInputElement>("[data-testid=in-chat-search] input")?.select();
 			} else if (key === "b") {
 				event.preventDefault();
 				toggleSidebar();
@@ -350,9 +338,9 @@ function App() {
 			window.removeEventListener("keydown", onGlobalKeyDown);
 			window.removeEventListener("blur", clearDrag);
 		};
-	}, [platform, ready, newChat, toggleSidebar]);
+	}, [platform, ready, newChat, toggleSidebar, empty]);
 
-	const openChat = async (saved: ChatSummary) => {
+	const openChat = useCallback(async (saved: ChatSummary) => {
 		if (saved.id && saved.id === chatId) return;
 		const key = saved.key;
 		setOpening(key);
@@ -362,9 +350,9 @@ function App() {
 		const previewed = saved.id
 			? undefined
 			: window.desk.previewChat(key).then(
-					(messages) => {
-						if (!messages || openingKey.current !== key) return;
-						const loaded = chatReducer(initialChat, { type: "load", messages });
+					(page) => {
+						if (!page || openingKey.current !== key) return;
+						const loaded = chatReducer(initialChat, { type: "load", ...page });
 						shown = loaded.items;
 						pinned.current = true;
 						setPreview({ key, chat: loaded });
@@ -374,9 +362,9 @@ function App() {
 		try {
 			const opened = await window.desk.openChat(key);
 			await previewed;
-			if (opened.messages) dispatchChats({ type: "chat", chatId: opened.id, action: { type: "load", messages: opened.messages, shown } });
+			if (opened.messages) dispatchChats({ type: "chat", chatId: opened.id, action: { type: "load", before: opened.before, messages: opened.messages, shown } });
 		} catch (error) {
-			dispatch({ type: "failed", text: error instanceof Error ? error.message : "That chat could not be opened." });
+			setError(error instanceof Error ? error.message : "That chat could not be opened.");
 		} finally {
 			if (openingKey.current === key) {
 				openingKey.current = undefined;
@@ -384,23 +372,31 @@ function App() {
 				setPreview(undefined);
 			}
 		}
-	};
+	}, [chatId]);
 
-	// Switching restarts the engine and with it every chat, so the one on screen is opened again.
+	// Every restart creates a blank agent. Restore the last saved conversation once the new
+	// engine is ready, including a repair or a model switch that needed a download first.
+	const previousSession = useRef<string | undefined>(undefined);
+	const restart = useRef(false);
+	useLayoutEffect(() => {
+		if (!ready) {
+			restart.current = true;
+			return;
+		}
+		if (!chatId) return;
+		if (restart.current) {
+			restart.current = false;
+			const previous = chats.chats.find((entry) => entry.path && entry.path === previousSession.current);
+			if (previous && !active) void openChat(previous);
+		}
+		previousSession.current = active?.path;
+	}, [ready, chatId, active, chats.chats, openChat]);
+
 	const switchModel = async (id: string) => {
-		const current = chats.chats.find((entry) => entry.id === chatId);
 		try {
 			await window.desk.setModel(id);
 		} catch (error) {
-			dispatch({ type: "failed", text: error instanceof Error ? error.message : "The model could not be switched." });
-			return;
-		}
-		if (!current?.path) return;
-		try {
-			const opened = await window.desk.openChat(current.key);
-			if (opened.messages) dispatchChats({ type: "chat", chatId: opened.id, action: { type: "load", messages: opened.messages } });
-		} catch {
-			// The model has to be downloaded first; the chat is still in the list.
+			setError(error instanceof Error ? error.message : "The model could not be switched.");
 		}
 	};
 
@@ -415,29 +411,15 @@ function App() {
 	const confirmDelete = useCallback(() => {
 		if (!deletingChat) return;
 		setPendingDelete(undefined);
-		void window.desk.deleteChat(deletingChat.key);
+		void window.desk.deleteChat(deletingChat.key).then(() => changeDraft({ type: "clear", key: deletingChat.key }),
+			() => setError("Could not move the chat to the Trash. It is still in your history."));
 	}, [deletingChat]);
-	const renameChat = (saved: ChatSummary, title: string) => void window.desk.renameChat(saved.key, title);
+	const renameChat = (saved: ChatSummary, title: string) => void window.desk.renameChat(saved.key, title).catch(() => setError("The new title could not be saved."));
 	const copy = platformCopy(platform);
 
-	const activeKey = opening ?? chats.chats.find((entry) => entry.id === chatId)?.key;
-	const workspace = chats.foregroundCwd;
-	const visible = chat.items.filter((item) => item.kind !== "assistant" || readableText(item.text) || item.thought || !item.done);
-	// Only the closing text of each reply gets a time and a copy button, not the
-	// remarks the model makes between steps. A reply still being written has none yet.
-	const finalReplies = new Set<string>();
-	let closing: string | undefined;
-	for (const item of chat.items) {
-		if (item.kind === "user") {
-			if (closing) finalReplies.add(closing);
-			closing = undefined;
-		} else if (item.kind === "assistant" && item.done && readableText(item.text)) {
-			closing = item.id;
-		}
-	}
-	if (closing && !chat.busy) finalReplies.add(closing);
-	const last = visible.at(-1);
-	const waiting = chat.busy && !chat.dialog && (!last || last.kind === "user" || (last.kind === "tool" && last.status !== "running"));
+	const activeKey = opening ?? active?.key;
+	const stopped = !chatId ? chats.chats.find((entry) => entry.path && entry.path === previousSession.current) : undefined;
+	const workspace = (preview && chats.chats.find((entry) => entry.key === preview.key)?.cwd) || chats.foregroundCwd;
 	const recentFolders = [...new Set([settings.workspace, ...chats.chats.map((saved) => saved.cwd)])];
 	const model = "model" in status ? status.model : undefined;
 
@@ -448,9 +430,13 @@ function App() {
 	const contextWindow = status.phase === "ready" ? status.model.contextWindow : 0;
 	const context = ready && !empty && chat.context !== undefined && contextWindow > 0 ? chat.context : undefined;
 
-	const roundButton = "grid size-8 place-items-center !rounded-full !p-0";
 	const composer = (
 		<div className="w-full">
+			{question && (
+				<button type="button" className={cn(button, "mb-2 block w-full truncate text-sm text-accent")} data-testid="return-to-question" onClick={() => void openChat(question)}>
+					Waiting for your answer in “{question.title}” →
+				</button>
+			)}
 			{/* A question from the assistant, such as confirming a delete, sits above the message box. */}
 			{chat.dialog && (
 				<div className="mb-2">
@@ -470,90 +456,23 @@ function App() {
 					</button>
 				</div>
 			)}
-			<div className={cn(card, "px-3.5 pt-3 pb-2.5 focus-within:border-muted")}>
-				{files.length > 0 && (
-					<div className="mb-2 flex flex-wrap gap-1.5">
-						{files.map((file) => (
-							<span className={chip} key={file} title={file}>
-								<span className="truncate">{fileName(file)}</span>
-								<button
-									type="button"
-									className="px-0.5 leading-none text-muted hover:text-fg"
-									aria-label={`Remove ${fileName(file)}`}
-									onClick={() => setFiles((current) => current.filter((entry) => entry !== file))}
-								>
-									×
-								</button>
-							</span>
-						))}
-					</div>
-				)}
-				<textarea
-					ref={input}
-					className="block max-h-[200px] w-full resize-none bg-transparent px-0.5 pt-0.5 text-fg outline-none placeholder:text-muted"
-					data-testid="message-input"
-					rows={empty ? 2 : 1}
-					value={draft}
-					disabled={!ready}
-					placeholder={busyElsewhere ? "Another chat is still working…" : empty ? "Ask anything, or drop a file here" : "Reply…"}
-					onChange={(event) => setDraft(event.target.value)}
-					onKeyDown={onKeyDown}
-				/>
-				<div className="mt-2 flex items-center justify-between">
-					<button
-						type="button"
-						className={cn(ghostButton, roundButton)}
-						aria-label="Attach files"
-						title="Attach files"
-						disabled={!ready}
-						onClick={() => void window.desk.pickFiles().then(addFiles)}
-					>
-						<PlusIcon />
-					</button>
-					<div className="flex items-center gap-1.5">
-						{/* Web access: when on, the assistant may search the web and open pages. */}
-						<button
-							type="button"
-							className={cn(
-								"flex h-8 items-center gap-1.5 rounded-full px-3 text-[0.87rem] disabled:opacity-40",
-								settings.web ? "bg-accent/15 text-accent hover:bg-accent/25" : "text-muted hover:bg-hover hover:text-fg",
-							)}
-							data-testid="search-toggle"
-							aria-pressed={settings.web}
-							disabled={!ready}
-							title={settings.web ? `Web search is on. Click to keep everything on ${copy.device}.` : `Web search is off; nothing leaves ${copy.device}. Click to turn it on.`}
-							onClick={() => void window.desk.setWeb(!settings.web)}
-						>
-							<GlobeIcon />
-							Search
-						</button>
-						{chat.busy ? (
-							<button
-								type="button"
-								className={cn(button, roundButton)}
-								data-testid="stop"
-								aria-label="Stop"
-								title="Stop"
-								onClick={() => chatId && void window.desk.stop(chatId)}
-							>
-								<StopIcon />
-							</button>
-						) : (
-							<button
-								type="button"
-								className={cn(primaryButton, roundButton)}
-								data-testid="send"
-								aria-label="Send"
-								title={busyElsewhere ? "Another chat is still working" : "Send"}
-								disabled={!draft.trim() || !ready || busyElsewhere || preview !== undefined}
-								onClick={() => void send(draft, files)}
-							>
-								<ArrowUpIcon />
-							</button>
-						)}
-					</div>
-				</div>
-			</div>
+			<Composer
+				key={chatId}
+				input={input}
+				draft={opening ? blank : drafts[draftKey] ?? blank}
+				grants={opening ? [] : chats.grants}
+				platform={platform}
+				settings={settings}
+				empty={empty}
+				busy={chat.busy}
+				busyElsewhere={busyElsewhere}
+				disabled={!ready || Boolean(opening)}
+				setText={setDraft}
+				addFiles={addFiles}
+				removeFile={(path) => changeDraft({ type: "remove", key: draftKey, path })}
+				send={() => void send(draft, files)}
+				stop={() => { if (chatId) void window.desk.stop(chatId); }}
+			/>
 			<div className="flex items-center justify-between gap-2 px-1.5 pt-1.5 text-[0.87rem] text-muted">
 				<div className="flex min-w-0 items-center gap-1.5">
 				{empty ? (
@@ -618,8 +537,12 @@ function App() {
 					enabled={ready}
 					theme={settings.theme}
 					fullAccess={settings.fullAccess}
+					rememberFullAccess={settings.rememberFullAccess}
 					platform={platform}
 					fullscreen={fullscreen}
+					onModels={() => setModels(true)}
+					onUpdates={() => setShowUpdates(true)}
+					updateReady={updates.phase === "ready"}
 					onToggle={toggleSidebar}
 					onNew={() => void newChat()}
 					onOpen={(saved) => void openChat(saved)}
@@ -662,9 +585,10 @@ function App() {
 							{chatTitle}
 						</h1>
 					)}
+					{ready && !empty && <button type="button" className={cn(ghostButton, "no-drag ml-auto shrink-0 text-sm")} data-testid="find-in-chat" aria-label="Find in this chat" onClick={() => setFind(!find)}>Find</button>}
 					{context !== undefined && (
 						<span
-							className="no-drag ml-auto shrink-0 animate-[fade-in_0.25s_ease-out] text-[0.8rem] text-muted tabular-nums"
+							className="no-drag shrink-0 animate-[fade-in_0.25s_ease-out] text-[0.8rem] text-muted tabular-nums"
 							data-testid="context"
 							title={`This chat uses ${context.toLocaleString()} of the model’s ${contextWindow.toLocaleString()} tokens. When it fills up, older messages are summarised to make room.`}
 						>
@@ -672,12 +596,20 @@ function App() {
 						</span>
 					)}
 				</div>
+				{error && (
+					<div role="alert" className="mx-5 flex items-center justify-between gap-2 rounded-lg bg-danger/10 px-3 py-2 text-sm text-danger">
+						<span className="[overflow-wrap:anywhere]">{error}</span>
+						<button type="button" className={ghostButton} onClick={() => setError(undefined)}>Dismiss</button>
+					</div>
+				)}
 				{!ready ? (
-					<Setup status={status as Exclude<Status, { phase: "ready" }>} platform={platform} />
+					<Setup status={status as Exclude<Status, { phase: "ready" }>} current={settings.model} platform={platform} onModels={() => setModels(true)} />
 				) : !chatId && !preview ? (
 					<div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
-						<p role="status" className="text-muted">The assistant for this chat stopped. Reopen the chat from the sidebar or start a new one.</p>
-						<button type="button" className={primaryButton} onClick={() => void newChat()}>Start a new chat</button>
+						<p role="status" className="text-muted">The assistant for this chat stopped. Saved conversations are still available.</p>
+						{stopped && <button type="button" data-testid="reopen-stopped" className={primaryButton} disabled={Boolean(opening)}
+							onClick={() => void openChat(stopped)}>Reopen last chat</button>}
+						<button type="button" className={stopped ? button : primaryButton} onClick={() => void newChat()}>Start a new chat</button>
 					</div>
 				) : empty ? (
 					// Auto margins above the greeting and the footnote centre the group between them.
@@ -693,7 +625,7 @@ function App() {
 									type="button"
 									key={starter.title}
 									className="rounded-full border border-line px-3.5 py-1 text-[0.88rem] text-muted hover:bg-hover hover:text-fg disabled:opacity-40"
-									disabled={!ready || busyElsewhere}
+									disabled={!ready || busyElsewhere || Boolean(opening)}
 									onClick={() => void runStarter(starter)}
 								>
 									{starter.title}
@@ -704,74 +636,10 @@ function App() {
 					</div>
 				) : (
 					<>
-						<div className="relative min-h-0 flex-1">
-						<div
-							className="h-full overflow-y-auto px-6 pt-8 pb-2"
-							ref={scroller}
-							onScroll={(event) => {
-								const element = event.currentTarget;
-								pinned.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
-							}}
-						>
-							<div className="mx-auto flex max-w-[720px] flex-col gap-3 pb-8" data-testid="thread">
-								{toTurns(visible).map((turn) => {
-									const renderPiece = (piece: Piece) => {
-										if (piece.part === "thought") {
-											const item = piece.item;
-											return <Thought text={item.thought} active={item.thinking} ms={item.thoughtMs} key={`${item.id}-thought`} />;
-										}
-										if (piece.part === "text") {
-											const item = piece.item;
-											return (
-												<div className="flex max-w-full min-w-0 flex-col gap-2" data-testid="assistant-message" key={item.id}>
-													{readableText(item.text) ? <Markdown text={item.text} /> : <p className="text-muted">Writing…</p>}
-													{finalReplies.has(item.id) && <MessageMeta time={item.time} text={readableText(item.text)} align="start" />}
-												</div>
-											);
-										}
-										if (piece.part !== "other") return null;
-										const item = piece.item;
-										if (item.kind === "tool") return <ToolRow item={item} workspace={workspace} platform={platform} onOpenFile={(path) => void window.desk.openFile(path)} key={item.id} />;
-										return (
-											<p className={cn("text-[0.9rem]", item.tone === "error" ? "text-danger" : "text-muted")} key={item.id}>
-												{item.text}
-											</p>
-										);
-									};
-									const user = turn.user;
-									return (
-										<Fragment key={turn.key}>
-											{user && (
-												<div className="flex max-w-[85%] flex-col gap-1 self-end" data-testid="user-message" key={user.id}>
-													<UserMessageBubble text={user.text} files={user.files} />
-													<MessageMeta time={user.time} text={user.text} align="end" />
-												</div>
-											)}
-											{/* Steps show as they happen and fold away as soon as the closing reply starts.
-											    Reasoning alone is already one line that opens on click, so it is not folded again. */}
-											{turn.steps.length === 1 && turn.steps[0]?.part === "thought" ? (
-												renderPiece(turn.steps[0])
-											) : turn.steps.length > 0 && (
-												<Steps folded={turn.reply !== undefined} label={stepsLabel(turn.steps)} key="steps">
-													{turn.steps.map(renderPiece)}
-												</Steps>
-											)}
-											{turn.reply && renderPiece({ part: "text", item: turn.reply })}
-											{turn.after.map(renderPiece)}
-										</Fragment>
-									);
-								})}
-								{(waiting || chat.activity) && (
-									<p className="text-muted">
-										<Spinner /> {chat.activity ?? "Working…"}
-									</p>
-								)}
-							</div>
-						</div>
-							{/* Text fades out as it nears the title above and the message box below, instead of being cut off by them. */}
-							<div className="pointer-events-none absolute top-0 right-2.5 left-0 h-10 bg-linear-to-b from-bg via-bg/70 to-transparent" data-testid="fade-top" />
-							<div className="pointer-events-none absolute right-2.5 bottom-0 left-0 h-5 bg-linear-to-t from-bg/80 to-transparent" data-testid="fade" />
-						</div>
+						<Conversation key={preview?.key ?? chatId} chat={chat} workspace={workspace} platform={platform}
+							locked={chat.busy || busyElsewhere || Boolean(opening)} scroller={scroller} pinned={pinned}
+							resubmit={resubmit} find={find && !opening}
+							closeFind={() => { setFind(false); input.current?.focus(); }} loadEarlier={loadEarlier} />
 						<footer className="shrink-0 px-6 pb-3">
 							<div className="mx-auto max-w-[720px]">{composer}</div>
 						</footer>
@@ -779,6 +647,10 @@ function App() {
 				)}
 			</main>
 
+			{showUpdates && <UpdatePanel state={updates} automatic={settings.autoUpdates}
+				busy={chat.busy || busyElsewhere || ["downloading", "starting", "verifying"].includes(status.phase)} close={() => setShowUpdates(false)} />}
+			{models && <Models current={settings.model} ready={ready} busy={chat.busy || busyElsewhere}
+				close={() => setModels(false)} choose={switchModel} />}
 			{deletingChat && <DeleteChatDialog chat={deletingChat} platform={platform} onCancel={cancelDelete} onConfirm={confirmDelete} />}
 
 			{dragging && (

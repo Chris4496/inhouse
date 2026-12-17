@@ -7,7 +7,7 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -16,7 +16,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(join(ROOT, "build", "runtime", "agent", "package.json"));
 const { createJiti } = require("jiti");
-const guard = (await createJiti(import.meta.url).import(join(ROOT, "agent", "extensions", "guard.ts"))).default;
+const guard = (await createJiti(import.meta.url, { alias: { typebox: require.resolve("typebox") } }).import(join(ROOT, "agent", "extensions", "guard.ts"))).default;
 const localModel = (await createJiti(import.meta.url).import(join(ROOT, "agent", "extensions", "local-model.ts"))).default;
 
 const temp = realpathSync(mkdtempSync(join(tmpdir(), "inhouse-guard-")));
@@ -25,6 +25,9 @@ mkdirSync(workspace);
 writeFileSync(join(workspace, "notes.txt"), "hello");
 writeFileSync(join(temp, "secret.txt"), "secret");
 const accessFile = join(temp, "access.json");
+const trash = join(temp, "trash");
+mkdirSync(trash);
+process.env.INHOUSE_TEST_TRASH = trash;
 const setAccess = (access) => writeFileSync(accessFile, JSON.stringify(access));
 setAccess({ roots: [workspace], files: [], web: true });
 process.env.INHOUSE_ACCESS_FILE = accessFile;
@@ -43,7 +46,9 @@ const PROMPT = "You are Inhouse.\n\nTools:\n{{tools}}";
 function createHarness() {
 	const handlers = {};
 	const state = { activeTools: [...ALL_TOOLS], aborted: false, notices: [], confirmAnswer: false, entries: [] };
+	const tools = new Map();
 	const pi = {
+		registerTool: (tool) => tools.set(tool.name, tool),
 		on: (event, handler) => {
 			handlers[event] = handler;
 		},
@@ -72,7 +77,8 @@ function createHarness() {
 		// A run that an extension message starts, not the user.
 		startCustom: (systemPrompt = PROMPT) =>
 			handlers.before_agent_start({ type: "before_agent_start", messageType: "custom", message: {}, systemPrompt }, ctx),
-		call: (toolName, input) => handlers.tool_call({ type: "tool_call", toolName, input }, ctx),
+		execute: (toolName, input, signal) => tools.get(toolName).execute("test", input, signal, undefined, ctx),
+		call: (toolName, input) => handlers.tool_call({ type: "tool_call", toolCallId: "test", toolName, input }, ctx),
 	};
 }
 
@@ -93,6 +99,42 @@ const tests = {
 		guarded.start();
 		assert.deepEqual(guarded.state.activeTools, ALL_TOOLS);
 		assert.deepEqual(beforeRequest({ payload }), { ...payload, parallel_tool_calls: false });
+	},
+	async "benchmark-only inference controls preserve application defaults and model limits"() {
+		let provider;
+		localModel({ on: (_event, handler) => { provider = handler; } });
+		const options = { INHOUSE_BENCH_THINKING: "off", INHOUSE_BENCH_SEED: "0", INHOUSE_BENCH_TEMPERATURE: "0.25", INHOUSE_BENCH_MAX_OUTPUT: "256" };
+		const payload = { chat_template_kwargs: { other: true }, max_tokens: 512 };
+		Object.assign(process.env, options);
+		try {
+			assert.deepEqual(provider({ payload }), {
+				max_tokens: 256, chat_template_kwargs: { other: true, enable_thinking: false }, seed: 0, temperature: 0.25, parallel_tool_calls: false,
+			});
+			assert.equal(provider({ payload: { max_completion_tokens: 128 } }).max_completion_tokens, 128);
+		} finally {
+			for (const key of Object.keys(options)) delete process.env[key];
+		}
+		assert.deepEqual(provider({ payload }), { ...payload, parallel_tool_calls: false });
+	},
+	async "a narrower benchmark tool list limits both the prompt and execution"() {
+		process.env.INHOUSE_BENCH_TOOLS = "read,calculate,search";
+		setAccess({ roots: [workspace], web: false });
+		try {
+			const guarded = createHarness();
+			const result = guarded.start();
+			assert.deepEqual(guarded.state.activeTools, ["read", "calculate"]);
+			assert.ok(!result.systemPrompt.includes("- write:"));
+			assert.ok(!result.systemPrompt.includes("- delete:"));
+			assert.equal(await guarded.call("read", { path: "notes.txt" }), undefined);
+			assert.match((await guarded.call("write", { path: "new.txt", content: "x" })).reason, /not available/);
+			assert.match((await guarded.call("search", { query: "local" })).reason, /switched off/);
+		} finally {
+			delete process.env.INHOUSE_BENCH_TOOLS;
+			setAccess({ roots: [workspace], web: true });
+		}
+		const normal = createHarness();
+		normal.start();
+		assert.deepEqual(normal.state.activeTools, ALL_TOOLS);
 	},
 	async "allows files inside the shared folder"() {
 		const guarded = createHarness();
@@ -167,11 +209,51 @@ const tests = {
 		};
 		assert.match((await guarded.call("delete", { path: "notes.txt" })).reason, /chose not to delete/);
 		guarded.state.confirmAnswer = true;
+		assert.match((await guarded.call("delete", { path: "notes.txt" })).reason, /already declined/);
+		assert.equal(asked.length, 1);
+		guarded.start();
 		assert.equal(await guarded.call("delete", { path: "notes.txt" }), undefined);
 		assert.deepEqual(asked, [`Move notes.txt to the ${TRASH_NAME}?`, `Move notes.txt to the ${TRASH_NAME}?`]);
 		// Nothing there: no question; the tool itself reports it.
 		assert.equal(await guarded.call("delete", { path: "missing.txt" }), undefined);
 		assert.equal(asked.length, 2);
+	},
+	async "a delete confirmation covers only the same revision, scope and request once"() {
+		const guarded = createHarness();
+		guarded.state.confirmAnswer = true;
+		const input = { path: "review.txt" };
+		const file = join(workspace, input.path);
+		const remove = (signal) => guarded.execute("delete", input, signal);
+		const confirm = async () => {
+			guarded.start();
+			assert.equal(await guarded.call("delete", input), undefined);
+		};
+		await confirm(); // Missing at the time of the request. No question was shown.
+		writeFileSync(file, "original");
+		await assert.rejects(remove(), /matching confirmation/);
+		await confirm();
+		writeFileSync(file, "a newer revision");
+		await assert.rejects(remove(), /matching confirmation/);
+		await confirm();
+		guarded.start();
+		await assert.rejects(remove(), /matching confirmation/);
+		await confirm();
+		setAccess({ roots: [] });
+		try { await assert.rejects(remove(), /Permission changed/); }
+		finally { setAccess({ roots: [workspace], web: true }); }
+		await confirm();
+		await assert.rejects(remove(AbortSignal.abort()), /aborted/i);
+		assert.equal(readFileSync(file, "utf8"), "a newer revision");
+		await confirm();
+		const result = await remove();
+		assert.equal(result.details.verified, true);
+		assert.equal(result.details.path, file);
+		assert.ok(!existsSync(file));
+		assert.equal(readFileSync(join(trash, input.path), "utf8"), "a newer revision");
+		writeFileSync(file, "recreated");
+		await assert.rejects(remove(), /matching confirmation/);
+		assert.equal(readFileSync(file, "utf8"), "recreated");
+		rmSync(file);
 	},
 	async "a screenshot name typed with an ordinary space finds the file"() {
 		// macOS puts a narrow no-break space before AM and PM.
@@ -297,7 +379,7 @@ const tests = {
 		const result = guarded.start();
 		assert.deepEqual(guarded.state.activeTools, ALL_TOOLS.filter((name) => name !== "search"));
 		assert.ok(!result.systemPrompt.includes("- search:") && result.systemPrompt.includes("- read:"));
-		assert.match(result.systemPrompt, /Turn on the Search button/);
+		assert.match(result.systemPrompt, /Select Local only/);
 		assert.equal(result.message.display, false);
 		// pi records the note in the chat; turning Search back on is then announced once.
 		guarded.state.entries.push({ type: "custom_message", customType: result.message.customType });
@@ -319,8 +401,23 @@ const tests = {
 		const guarded = createHarness();
 		assert.equal((await guarded.call("write", { path: "notes.txt", content: "x" })).block, true);
 		guarded.state.confirmAnswer = true;
+		assert.equal((await guarded.call("write", { path: "notes.txt", content: "y" })).block, true);
+		guarded.start();
 		assert.equal(await guarded.call("write", { path: "notes.txt", content: "y" }), undefined);
 		assert.equal(await guarded.call("write", { path: "brand-new.txt", content: "y" }), undefined);
+	},
+	async "an automatic continuation cannot undo a declined change"() {
+		const guarded = createHarness();
+		setAccess({ roots: [workspace], requestId: 1 });
+		guarded.start();
+		assert.equal((await guarded.call("write", { path: "notes.txt", content: "x" })).block, true);
+		guarded.state.confirmAnswer = true;
+		guarded.start();
+		assert.match((await guarded.call("delete", { path: "./notes.txt" })).reason, /already declined/);
+		setAccess({ roots: [workspace], requestId: 2 });
+		guarded.start();
+		assert.equal(await guarded.call("write", { path: "notes.txt", content: "y" }), undefined);
+		setAccess({ roots: [workspace], web: true });
 	},
 	async "third refusal switches tools off; the next request restores them"() {
 		const guarded = createHarness();

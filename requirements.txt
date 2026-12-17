@@ -1,3 +1,11 @@
 certifi==2026.7.22
 ddgs==9.16.0
 markitdown[pdf,docx,pptx,xlsx,xls,outlook]==0.1.7
+
+# Native export and page-aware document extraction
+python-docx==1.2.0
+reportlab==4.4.10
+python-pptx==1.0.2
+openpyxl==3.1.5
+pypdfium2==5.14.0; sys_platform == "darwin"
+pypdfium2==5.15.2; sys_platform == "win32"

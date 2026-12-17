@@ -1,13 +1,15 @@
 /** The frame around the conversation: icons, the chat list and the folder picker. */
 
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AppPlatform, ChatSummary, ModelChoice, Theme } from "../shared/types.ts";
-import { fileName, Spinner } from "./chat-elements.tsx";
-import { formatBytes, Logo, useSlidingText } from "./components.tsx";
+import { fileName } from "./chat-elements.tsx";
+import { formatBytes, Logo } from "./components.tsx";
+import { modelSpecs } from "./models.tsx";
+import { Modal } from "./modal.tsx";
 import { platformCopy } from "./platform.ts";
 import { button, cn, dangerButton, ghostButton, iconButton, primaryButton } from "./ui.ts";
 
-function Icon({ children, size = 16 }: { children: ReactNode; size?: number }) {
+export function Icon({ children, size = 16 }: { children: ReactNode; size?: number }) {
 	return (
 		<svg
 			width={size}
@@ -107,44 +109,6 @@ const GearIcon = () => (
 		</g>
 	</Icon>
 );
-const CloseIcon = () => (
-	<Icon size={12}>
-		<path d="m4 4 8 8M12 4l-8 8" />
-	</Icon>
-);
-const PencilIcon = () => (
-	<Icon size={12}>
-		<path d="M11.3 2.7a1.4 1.4 0 0 1 2 2L5.5 12.5l-3 .7.7-3z" />
-	</Icon>
-);
-const SearchIcon = () => (
-	<Icon size={13}>
-		<circle cx="7" cy="7" r="4.8" />
-		<path d="m10.8 10.8 3 3" />
-	</Icon>
-);
-
-function dayLabel(timestamp: number): string {
-	const date = new Date(timestamp);
-	const startOfDay = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
-	const days = Math.round((startOfDay(new Date()) - startOfDay(date)) / 86_400_000);
-	if (days <= 0) return "Today";
-	if (days === 1) return "Yesterday";
-	const sameYear = date.getFullYear() === new Date().getFullYear();
-	return date.toLocaleDateString(undefined, { month: "short", day: "numeric", year: sameYear ? undefined : "numeric" });
-}
-
-function groupByDay(chats: ChatSummary[]): Array<{ label: string; chats: ChatSummary[] }> {
-	const groups: Array<{ label: string; chats: ChatSummary[] }> = [];
-	for (const chat of chats) {
-		const label = dayLabel(chat.modified);
-		const last = groups.at(-1);
-		if (last?.label === label) last.chats.push(chat);
-		else groups.push({ label, chats: [chat] });
-	}
-	return groups;
-}
-
 /** Closes a menu on Escape or a click outside `root`. */
 function useDismiss(open: boolean, setOpen: (open: boolean) => void) {
 	const root = useRef<HTMLDivElement>(null);
@@ -200,7 +164,7 @@ function ThemeSwitch(props: { theme: Theme }) {
 }
 
 /** The settings button at the foot of the sidebar, and the panel it opens. */
-function SettingsMenu(props: { theme: Theme; fullAccess: boolean; platform: AppPlatform }) {
+export function SettingsMenu(props: { onUpdates(): void; onModels(): void; theme: Theme; fullAccess: boolean; rememberFullAccess: boolean; platform: AppPlatform }) {
 	const [open, setOpen] = useState(false);
 	const root = useDismiss(open, setOpen);
 	const copy = platformCopy(props.platform);
@@ -229,6 +193,11 @@ function SettingsMenu(props: { theme: Theme; fullAccess: boolean; platform: AppP
 					<p className="px-0.5 pb-1.5 text-[0.78rem] text-muted">Appearance</p>
 					<ThemeSwitch theme={props.theme} />
 					<hr className="my-2.5 border-line" />
+					<button type="button" data-testid="manage-models" aria-haspopup="dialog" className={cn(ghostButton, "flex w-full items-center justify-between !text-fg")}
+						onClick={() => { setOpen(false); props.onModels(); }}>Models <span aria-hidden="true">›</span></button>
+					<button type="button" data-testid="manage-updates" aria-haspopup="dialog" className={cn(ghostButton, "flex w-full items-center justify-between !text-fg")}
+						onClick={() => { setOpen(false); props.onUpdates(); }}>App updates <span aria-hidden="true">›</span></button>
+					<hr className="my-2.5 border-line" />
 					<div className="flex items-center justify-between gap-3 px-0.5">
 						<span id="full-access-label">Full access</span>
 						<button
@@ -245,7 +214,8 @@ function SettingsMenu(props: { theme: Theme; fullAccess: boolean; platform: AppP
 						</button>
 					</div>
 					<p className="px-0.5 pt-1 text-[0.78rem] text-muted" id="full-access-note">
-						Lets the assistant read and save files in any folder on {copy.device}. Passwords, keys and system files stay off limits.
+						Allows access beyond the shared folder on {copy.device}. Web queries can include file details.
+						{props.fullAccess && (props.rememberFullAccess ? " Remembered between launches." : " Ends when you quit.")}
 					</p>
 				</div>
 			)}
@@ -265,7 +235,7 @@ function helpEntries(platform: AppPlatform): Array<{ title: string; text: string
 			title: "One folder to work in",
 			text: "The assistant reads and saves files only in the folder shown under the message box, and asks before replacing a file. Choose the folder there before you start a chat. To let it reach your other folders, turn on Full access in Settings.",
 		},
-		{ title: "Search the web, or not", text: `With Search on, it can look things up online. Turn it off and nothing leaves ${copy.device}.` },
+		{ title: "Search the web, or not", text: `Local only is the default. Click it to enable web searches and opening pages. Queries can include file details. Inhouse remembers this choice.` },
 		{
 			title: "Your chats are kept",
 			text: "Each chat is saved in the sidebar. One chat can reply at a time; you can read the others while you wait.",
@@ -278,9 +248,8 @@ function helpEntries(platform: AppPlatform): Array<{ title: string; text: string
 }
 
 /** The help button at the foot of the sidebar, and the introduction it opens. */
-function HelpButton({ platform }: { platform: AppPlatform }) {
+export function HelpButton({ platform }: { platform: AppPlatform }) {
 	const [open, setOpen] = useState(false);
-	const root = useDismiss(open, setOpen);
 	const copy = platformCopy(platform);
 	return (
 		<>
@@ -296,15 +265,7 @@ function HelpButton({ platform }: { platform: AppPlatform }) {
 				<HelpIcon />
 			</button>
 			{open && (
-				<div className="fixed inset-0 z-20 grid animate-[fade-in_0.15s_ease-out] place-items-center overflow-y-auto bg-bg/80 p-6">
-					<div
-						className="w-full max-w-[520px] rounded-2xl border border-line bg-surface p-6 text-fg shadow-card"
-						role="dialog"
-						aria-modal="true"
-						aria-labelledby="help-title"
-						data-testid="help-panel"
-						ref={root}
-					>
+				<Modal titleId="help-title" testId="help-panel" className="max-w-[520px]" onDismiss={() => setOpen(false)}>
 						<h2 className="font-serif text-[1.6rem] leading-tight tracking-tight" id="help-title">
 							<Logo className="mr-[0.35em]" />
 							Welcome to Inhouse
@@ -324,8 +285,7 @@ function HelpButton({ platform }: { platform: AppPlatform }) {
 								Got it
 							</button>
 						</div>
-					</div>
-				</div>
+				</Modal>
 			)}
 		</>
 	);
@@ -338,26 +298,9 @@ export function DeleteChatDialog(props: {
 	onCancel(): void;
 	onConfirm(): void;
 }) {
-	const { onCancel } = props;
-	const handleDismiss = useCallback(
-		(open: boolean) => {
-			if (!open) onCancel();
-		},
-		[onCancel],
-	);
-	const root = useDismiss(true, handleDismiss);
 	const copy = platformCopy(props.platform);
 	return (
-		<div className="fixed inset-0 z-20 grid animate-[fade-in_0.15s_ease-out] place-items-center overflow-y-auto bg-bg/80 p-6">
-			<div
-				className="w-full max-w-[400px] rounded-2xl border border-line bg-surface p-6 text-fg shadow-card"
-				role="alertdialog"
-				aria-modal="true"
-				aria-labelledby="delete-chat-title"
-				aria-describedby="delete-chat-note"
-				data-testid="delete-chat-dialog"
-				ref={root}
-			>
+		<Modal alert titleId="delete-chat-title" descriptionId="delete-chat-note" testId="delete-chat-dialog" className="max-w-[400px]" onDismiss={props.onCancel}>
 				<h2 className="text-[1.1rem] font-semibold tracking-tight" id="delete-chat-title">
 					Delete chat?
 				</h2>
@@ -374,219 +317,7 @@ export function DeleteChatDialog(props: {
 						Delete
 					</button>
 				</div>
-			</div>
-		</div>
-	);
-}
-
-/** One chat in the sidebar. A title too long for the row slides along while the pointer is on the row. */
-function ChatRow(props: {
-	chat: ChatSummary;
-	active: boolean;
-	enabled: boolean;
-	platform: AppPlatform;
-	onOpen(chat: ChatSummary): void;
-	onRename(chat: ChatSummary, title: string): void;
-	onDelete(chat: ChatSummary): void;
-}) {
-	const { chat, active } = props;
-	const title = useSlidingText<HTMLSpanElement>();
-	const [editing, setEditing] = useState(false);
-	const [draft, setDraft] = useState(chat.title);
-	const copy = platformCopy(props.platform);
-
-	const beginRename = () => {
-		setDraft(chat.title);
-		setEditing(true);
-	};
-	const commitRename = () => {
-		setEditing(false);
-		const trimmed = draft.trim();
-		if (trimmed && trimmed !== chat.title) props.onRename(chat, trimmed);
-	};
-
-	return (
-		// A fixed height keeps the row still when the action buttons appear on hover.
-		<li
-			className={cn("group flex h-9 items-center rounded-lg", active ? "bg-hover" : "hover:bg-hover")}
-			data-testid="chat-item"
-			data-active={active}
-			data-running={chat.running}
-			onMouseEnter={title.start}
-			onMouseLeave={title.stop}
-		>
-			{editing ? (
-				<form
-					className="flex h-full min-w-0 flex-1 items-center px-1.5"
-					onSubmit={(event) => {
-						event.preventDefault();
-						commitRename();
-					}}
-				>
-					<input
-						// biome-ignore lint/a11y/noAutofocus: focus immediately when user chooses to rename
-						autoFocus
-						className="h-7 min-w-0 flex-1 rounded-md border border-line bg-bg px-1.5 text-[0.9rem] text-fg outline-none focus:border-accent"
-						aria-label="Rename chat"
-						value={draft}
-						onChange={(event) => setDraft(event.target.value)}
-						onBlur={commitRename}
-						onKeyDown={(event) => {
-							if (event.key === "Escape") {
-								event.stopPropagation();
-								setEditing(false);
-							}
-						}}
-					/>
-				</form>
-			) : (
-				<>
-					<button
-						type="button"
-						className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-left text-[0.92rem]"
-						data-testid="chat-open"
-						title={`${chat.title}\n${chat.cwd}`}
-						disabled={!props.enabled}
-						onClick={() => props.onOpen(chat)}
-						onDoubleClick={() => {
-							if (props.enabled) beginRename();
-						}}
-					>
-						{chat.running ? (
-							<span role="img" aria-label="Working" className="flex" data-testid="running">
-								<Spinner className="size-3" />
-							</span>
-						) : (
-							chat.unread && <span role="img" aria-label="New reply" className="size-[7px] shrink-0 rounded-full bg-accent" data-testid="unread" />
-						)}
-						<span className="truncate" ref={title.ref}>
-							{chat.title}
-						</span>
-					</button>
-					<button
-						type="button"
-						className="hidden h-full shrink-0 items-center rounded-lg px-1.5 text-muted group-hover:flex hover:text-fg focus-visible:flex disabled:!hidden"
-						title="Rename chat"
-						aria-label={`Rename chat: ${chat.title}`}
-						disabled={!props.enabled}
-						onClick={beginRename}
-					>
-						<PencilIcon />
-					</button>
-					<button
-						type="button"
-						className="hidden h-full shrink-0 items-center rounded-lg px-2 text-muted group-hover:flex hover:text-danger focus-visible:flex disabled:!hidden"
-						title={`Move to ${copy.trash}`}
-						aria-label={`Delete chat: ${chat.title}`}
-						aria-haspopup="dialog"
-						disabled={!props.enabled}
-						onClick={() => props.onDelete(chat)}
-					>
-						<CloseIcon />
-					</button>
-				</>
-			)}
-		</li>
-	);
-}
-
-export function Sidebar(props: {
-	chats: ChatSummary[];
-	/** Key of the chat on screen. */
-	activeKey: string | undefined;
-	/** False until the assistant is ready. */
-	enabled: boolean;
-	theme: Theme;
-	fullAccess: boolean;
-	platform: AppPlatform;
-	/** The window fills the screen, so no room is needed for the macOS window buttons. */
-	fullscreen: boolean;
-	onToggle(): void;
-	onNew(): void;
-	onOpen(chat: ChatSummary): void;
-	onRename(chat: ChatSummary, title: string): void;
-	onDelete(chat: ChatSummary): void;
-}) {
-	const [query, setQuery] = useState("");
-	const needle = query.trim().toLowerCase();
-	const filtered = needle
-		? props.chats.filter((chat) => chat.title.toLowerCase().includes(needle) || chat.cwd.toLowerCase().includes(needle))
-		: props.chats;
-	const groups = groupByDay(filtered);
-	return (
-		<nav className="flex w-[264px] shrink-0 flex-col border-r border-line bg-sidebar" aria-label="Chats" data-testid="sidebar">
-			{/* Leaves room for the macOS window buttons and lets the window be dragged. */}
-			<div className={cn("drag flex h-12 shrink-0 items-center justify-between pr-2.5", props.fullscreen ? "pl-2.5" : "pl-[84px]")}>
-				<button type="button" className={cn(iconButton, "no-drag")} title="Hide sidebar" aria-label="Hide sidebar" onClick={props.onToggle}>
-					<SidebarIcon />
-				</button>
-				<button type="button" className={cn(iconButton, "no-drag")} title="New chat" aria-label="New chat" disabled={!props.enabled} onClick={props.onNew}>
-					<ComposeIcon />
-				</button>
-			</div>
-			<div className="flex shrink-0 items-center gap-2.5 px-4 pt-1.5">
-				<Logo className="text-[1.45rem]" />
-				<span className="text-[1.2rem] font-semibold tracking-tight">Inhouse</span>
-			</div>
-			{props.chats.length > 0 && (
-				<div className="px-2.5 pt-2.5">
-					<div className="flex items-center gap-1.5 rounded-lg border border-line bg-bg/60 px-2 py-1 text-[0.85rem] text-muted focus-within:border-muted">
-						<SearchIcon />
-						<input
-							type="text"
-							className="min-w-0 flex-1 bg-transparent text-fg outline-none placeholder:text-muted"
-							placeholder="Search chats…"
-							aria-label="Search chats"
-							data-testid="chat-search"
-							value={query}
-							onChange={(event) => setQuery(event.target.value)}
-						/>
-						{query && (
-							<button
-								type="button"
-								className="grid size-4 place-items-center rounded text-muted hover:text-fg"
-								aria-label="Clear search"
-								onClick={() => setQuery("")}
-							>
-								<CloseIcon />
-							</button>
-						)}
-					</div>
-				</div>
-			)}
-			<div className="relative min-h-0 flex-1">
-			{/* Chats fade out as they scroll up under the name, as the conversation does at its edges. */}
-			<div className="pointer-events-none absolute top-0 right-2.5 left-0 z-[1] h-[18px] bg-linear-to-b from-sidebar/80 to-transparent" data-testid="sidebar-fade" />
-			<div className="h-full overflow-y-auto px-2 pt-[18px] pb-4">
-				{groups.length === 0 && (
-					<p className="px-2 py-1 text-[0.87rem] text-muted">{needle ? "No matching chats." : "Your chats will appear here."}</p>
-				)}
-				{groups.map((group) => (
-					<section className="mb-4" key={group.label}>
-						<h2 className="px-2 pb-1.5 text-[0.8rem] font-medium text-muted">{group.label}</h2>
-						<ul className="flex flex-col gap-1">
-							{group.chats.map((chat) => (
-								<ChatRow
-									chat={chat}
-									active={chat.key === props.activeKey}
-									enabled={props.enabled}
-									platform={props.platform}
-									onOpen={props.onOpen}
-									onRename={props.onRename}
-									onDelete={props.onDelete}
-									key={chat.key}
-								/>
-							))}
-						</ul>
-					</section>
-				))}
-			</div>
-			</div>
-			<div className="relative flex shrink-0 items-center justify-end gap-1 border-t border-line px-2.5 py-2">
-				<HelpButton platform={props.platform} />
-				<SettingsMenu theme={props.theme} fullAccess={props.fullAccess} platform={props.platform} />
-			</div>
-		</nav>
+		</Modal>
 	);
 }
 
@@ -653,7 +384,7 @@ export function ProjectPicker(props: { workspace: string; recent: string[]; disa
 			{open && (
 				<div
 					className={cn(
-						"absolute left-0 z-10 w-[280px] overflow-y-auto rounded-xl border border-line bg-surface p-1.5 text-fg shadow-card",
+						"absolute left-0 z-10 w-[320px] overflow-y-auto rounded-xl border border-line bg-surface p-1.5 text-fg shadow-card",
 						placement?.above ? "bottom-[calc(100%+4px)]" : "top-[calc(100%+4px)]",
 					)}
 					style={{ maxHeight: placement?.maxHeight }}
@@ -716,14 +447,10 @@ export function ModelPicker(props: {
 		};
 	}, [open, props.current]);
 
-	const traitCounts = new Map<string, number>();
-	for (const model of models) traitCounts.set(model.trait, (traitCounts.get(model.trait) ?? 0) + 1);
-	const displayLabel = (trait: string, name: string) => ((traitCounts.get(trait) ?? 0) > 1 && name ? `${trait} · ${name}` : trait);
-
 	if (models.length < 2) {
 		return (
 			<span className="truncate px-2" title={props.description ? `${props.description} Runs on ${copy.yourDevice}.` : `Runs on ${copy.yourDevice}`}>
-				{props.label}
+				{props.name || props.label}
 			</span>
 		);
 	}
@@ -739,7 +466,7 @@ export function ModelPicker(props: {
 				title={`${props.description} Runs on ${copy.yourDevice}. Click to switch.`}
 				onClick={() => setOpen((value) => !value)}
 			>
-				<span className="truncate">{displayLabel(props.label, props.name)}</span>
+				<span className="truncate">{props.name || props.label}</span>
 				<ChevronIcon />
 			</button>
 			{open && (
@@ -769,9 +496,9 @@ export function ModelPicker(props: {
 								}}
 							>
 								<span className="min-w-0 flex-1">
-									<span className="block truncate">{displayLabel(model.trait, model.name)}</span>
+									<span className="block truncate">{model.name}</span>
 									<span className="block text-[0.78rem] text-muted">
-										{[model.description, !model.installed && `${formatBytes(model.downloadBytes)} download`].filter(Boolean).join(" · ")}
+										{[modelSpecs(model), !model.installed && `${formatBytes(model.downloadBytes)} download`].filter(Boolean).join(" · ")}
 									</span>
 								</span>
 								{active && <CheckIcon />}

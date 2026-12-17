@@ -19,7 +19,7 @@ const shared = {
 	loader: { ".md": "text" },
 	absWorkingDir: ROOT,
 };
-const node = { ...shared, platform: "node", target: "node22", format: "cjs", external: ["electron"] };
+const node = { ...shared, platform: "node", target: "node22", format: "cjs", external: ["electron", "electron-updater"], define: { __INHOUSE_SIGNED_UPDATES__: JSON.stringify(process.env.INHOUSE_SIGNED_BUILD === "1") } };
 
 await Promise.all([
 	build({ ...node, entryPoints: ["src/main/main.ts"], outfile: "dist/main.js" }),

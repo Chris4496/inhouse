@@ -40,12 +40,12 @@ import {
 	type ExtensionContext,
 	type ExtensionToolContext,
 	type ReadToolDetails,
-	type ReadToolInput,
-	truncateHead,
-} from "@earendil-works/pi-coding-agent";
+	} from "@earendil-works/pi-coding-agent";
 import { isRefusedAddress, safeFetch } from "./safe-fetch.ts";
 import { Defuddle } from "defuddle/node";
 import { Type } from "typebox";
+import { READ_MAX_LINES, type ReadInput, readTextFile, readTextWindow } from "./documents/text.ts";
+import { extractDocument } from "./documents/bridge.ts";
 import { detectImageType, detectImageTypeOfFile } from "./image-type.ts";
 import { listDirectory } from "./list.ts";
 import { MAX_LIST_ENTRIES, normalizeToolPath, resolveToolPath } from "./paths.ts";
@@ -57,10 +57,7 @@ const TESSERACT_TIMEOUT_MS = 60_000;
 const VENV_SETUP_TIMEOUT_MS = 10 * 60_000;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_DOCUMENT_BYTES = 20 * 1024 * 1024;
-const READ_MAX_LINES = 200;
-const READ_MAX_BYTES = 8 * 1024;
-const READ_ALL_MAX_BYTES = 128 * 1024;
-const PASSAGE_LINES = 12;
+const MAX_PAGED_BYTES = 256 * 1024 * 1024;
 const WEB_CACHE_TTL_MS = 15 * 60_000;
 const WEB_USER_AGENT =
 	"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -84,7 +81,7 @@ interface MarkitdownInvocation {
 	prefixArgs: string[];
 }
 type MarkitdownCommand = (signal?: AbortSignal, onInstall?: () => void) => Promise<MarkitdownInvocation>;
-type ReadInput = ReadToolInput & { query?: string; all?: boolean };
+const PAGED = new Set([".pdf", ".xlsx", ".xlsm", ".xls"]);
 
 const IMAGE_EXTENSIONS: Record<string, string> = {
 	"image/bmp": ".bmp",
@@ -417,132 +414,6 @@ async function isLocalImageFile(absolutePath: string): Promise<boolean> {
 	}
 }
 
-/** Cuts a string to at most maxBytes of UTF-8 without splitting a character. */
-function truncateStartToBytes(value: string, maxBytes: number): string {
-	const buffer = Buffer.from(value, "utf-8");
-	if (buffer.length <= maxBytes) return value;
-
-	let end = maxBytes;
-	while (end > 0 && ((buffer[end] ?? 0) & 0xc0) === 0x80) {
-		end--;
-	}
-	return buffer.subarray(0, end).toString("utf-8");
-}
-
-/**
- * Formats numbered text. By default, returns one window with a continuation
- * notice when more lines are available. An explicit full read returns all lines.
- */
-function readTextWindow(text: string, { offset, limit, query: rawQuery, all }: ReadInput, source?: string): AgentToolResult<ReadToolDetails | undefined> {
-	const allLines = text.replaceAll("\r\n", "\n").split("\n");
-	const totalFileLines = allLines.length;
-	if (offset !== undefined && (!Number.isInteger(offset) || offset < 1)) {
-		throw new Error("offset must be a positive integer");
-	}
-	if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
-		throw new Error("limit must be a positive integer");
-	}
-
-	let startLine = (offset ?? 1) - 1;
-	if (startLine >= allLines.length) {
-		throw new Error(`Offset ${offset} is beyond end of file (${allLines.length} lines total)`);
-	}
-
-	const query = rawQuery?.trim();
-	if (rawQuery !== undefined && !query) throw new Error("query must contain a heading or keyword");
-	const origin = source ? `Source: ${truncateStartToBytes(source, 500)}\n` : "";
-	let heading = "";
-	if (query) {
-		const normalize = (value: string) => value.normalize("NFKC").toLowerCase();
-		const needle = normalize(query);
-		startLine = allLines.findIndex((line, index) => index >= startLine && normalize(line).includes(needle));
-		if (startLine === -1) {
-			return { content: [{ type: "text", text: `${origin}No matching line for ${JSON.stringify(query)}.` }], details: undefined };
-		}
-		for (let index = startLine; index >= 0; index--) {
-			const match = /^\s{0,3}#{1,6}\s+(.+)$/.exec(allLines[index] ?? "");
-			if (!match?.[1]) continue;
-			heading = `Heading (line ${index + 1}): ${truncateStartToBytes(match[1], 240)}\n`;
-			break;
-		}
-	}
-	const startLineDisplay = startLine + 1;
-
-	let selectedLines: string[];
-	let limitWasCapped = false;
-	if (limit !== undefined) {
-		limitWasCapped = limit > READ_MAX_LINES;
-		selectedLines = allLines.slice(startLine, startLine + Math.min(limit, READ_MAX_LINES));
-	} else if (query) {
-		selectedLines = allLines.slice(startLine, startLine + PASSAGE_LINES);
-	} else {
-		selectedLines = allLines.slice(startLine);
-	}
-
-	const numberedContent = selectedLines.map((line, index) => `${startLineDisplay + index}│${line}`).join("\n");
-	if (all) {
-		if (Buffer.byteLength(numberedContent, "utf-8") <= READ_ALL_MAX_BYTES) {
-			return {
-				content: [{ type: "text", text: `${origin}${origin ? "\n" : ""}${numberedContent}\n\n[Showing lines 1-${totalFileLines} of ${totalFileLines}.]` }],
-				details: undefined,
-			};
-		}
-		let allTruncation = truncateHead(numberedContent, { maxLines: Number.MAX_SAFE_INTEGER, maxBytes: READ_ALL_MAX_BYTES });
-		let displayed = allTruncation.content;
-		if (allTruncation.firstLineExceedsLimit) {
-			const prefix = "1│";
-			const marker = "… [line truncated]";
-			const available = Math.max(0, READ_ALL_MAX_BYTES - Buffer.byteLength(prefix + marker, "utf-8"));
-			displayed = `${prefix}${truncateStartToBytes(allLines[0] ?? "", available)}${marker}`;
-			allTruncation = {
-				...allTruncation,
-				content: displayed,
-				outputLines: 1,
-				outputBytes: Buffer.byteLength(displayed, "utf-8"),
-			};
-		}
-		const endLine = allTruncation.outputLines;
-		return {
-			content: [
-				{
-					type: "text",
-					text: `${origin}${origin ? "\n" : ""}${displayed}\n\n[Truncated at ${READ_ALL_MAX_BYTES / 1024}KB to fit context. Showing lines 1-${endLine} of ${totalFileLines}. Use query to search or offset=${endLine + 1} to continue.]`,
-				},
-			],
-			details: { truncation: allTruncation },
-		};
-	}
-	let truncation = truncateHead(numberedContent, { maxLines: READ_MAX_LINES, maxBytes: READ_MAX_BYTES });
-	let displayedContent = truncation.content;
-	if (truncation.firstLineExceedsLimit) {
-		// The first line alone is over the limit: show as much of it as fits.
-		const prefix = `${startLineDisplay}│`;
-		const marker = "… [line truncated]";
-		const availableBytes = Math.max(0, READ_MAX_BYTES - Buffer.byteLength(prefix + marker, "utf-8"));
-		displayedContent = `${prefix}${truncateStartToBytes(allLines[startLine] ?? "", availableBytes)}${marker}`;
-		truncation = {
-			...truncation,
-			content: displayedContent,
-			outputLines: 1,
-			outputBytes: Buffer.byteLength(displayedContent, "utf-8"),
-		};
-	}
-
-	const endLineDisplay = startLineDisplay + truncation.outputLines - 1;
-	const notices: string[] = [];
-	if (limitWasCapped) notices.push(`limit capped at ${READ_MAX_LINES} lines.`);
-	if (truncation.firstLineExceedsLimit) notices.push(`Line ${startLineDisplay} was truncated.`);
-	let rangeNotice = `Showing lines ${startLineDisplay}-${endLineDisplay} of ${totalFileLines}.`;
-	if (endLineDisplay < totalFileLines) rangeNotice += ` ${query ? "Omit query and use" : "Use"} offset=${endLineDisplay + 1} to continue.`;
-	if (query && startLineDisplay < totalFileLines) rangeNotice += ` To find the next match, keep query and use offset=${startLineDisplay + 1}.`;
-	notices.push(rangeNotice);
-
-	return {
-		content: [{ type: "text", text: `${origin}${heading}${origin || heading ? "\n" : ""}${displayedContent}\n\n[${notices.join(" ")}]` }],
-		details: truncation.truncated ? { truncation } : undefined,
-	};
-}
-
 /** Reads a local file: images through pi's built-in read, text as a numbered window. */
 async function readLocalFile(
 	toolCallId: string,
@@ -570,7 +441,7 @@ async function readLocalFile(
 			ctx,
 		);
 	}
-	return readTextWindow(await readFile(filePath, { encoding: "utf8", signal }), params, normalizeToolPath(params.path));
+	return readTextFile(filePath, params, normalizeToolPath(params.path), signal);
 }
 
 async function runMarkitdown(
@@ -604,9 +475,7 @@ async function convertDocument(
 	getMarkitdownCommand: MarkitdownCommand,
 ): Promise<string> {
 	const info = await stat(inputPath);
-	if (info.size > MAX_DOCUMENT_BYTES) {
-		throw new Error("Document exceeds 20MB limit for conversion");
-	}
+	if (info.size > MAX_DOCUMENT_BYTES) throw new Error("This format exceeds the 20 MB conversion limit. Split the document before reading.");
 
 	const command = await getMarkitdownCommand(signal, () => {
 		onUpdate?.({
@@ -617,30 +486,36 @@ async function convertDocument(
 
 	const tempDir = await mkdtemp(join(tmpdir(), "pi-enhanced-read-"));
 	const outputFile = join(tempDir, "content.md");
-	const isPdf = extname(inputPath).toLowerCase() === ".pdf";
 	try {
-		let extracted = "";
-		try {
-			await runMarkitdown(command, inputPath, outputFile, signal);
-			const outputInfo = await stat(outputFile).catch(() => undefined);
-			if (outputInfo && outputInfo.size > MAX_DOCUMENT_BYTES) throw new Error("Extracted document text exceeds 20MB");
-			if (outputInfo && outputInfo.size > 0) {
-				extracted = await readFile(outputFile, { encoding: "utf8", signal });
-			}
-		} catch (error) {
-			if (!isPdf || signal?.aborted) throw error;
-		}
-		if (!extracted.trim() && isPdf) {
-			const ocr = await runTesseract(inputPath, signal);
-			if (ocr) return `${ocr}\n`;
-		}
-		if (!extracted.trim()) {
-			throw new Error("markitdown produced no output");
-		}
+		await runMarkitdown(command, inputPath, outputFile, signal);
+		const outputInfo = await stat(outputFile);
+		if (outputInfo.size > MAX_DOCUMENT_BYTES) throw new Error("Extracted document text exceeds 20MB");
+		const extracted = await readFile(outputFile, { encoding: "utf8", signal });
+		if (!extracted.trim()) throw new Error("No text was extracted. Check the original document.");
 		return extracted;
 	} finally {
 		await rm(tempDir, { recursive: true, force: true });
 	}
+}
+
+async function convertSource(path: string, params: ReadInput, signal: AbortSignal | undefined,
+	onUpdate: AgentToolUpdateCallback<ReadToolDetails | undefined> | undefined, command: MarkitdownCommand): Promise<Omit<SourceText, "source">> {
+	if (PAGED.has(extname(path).toLowerCase())) {
+		if ((await stat(path)).size > MAX_PAGED_BYTES) throw new Error("This file exceeds the 256 MB limit. Split it before reading.");
+		return extractDocument(path, params.page ?? 1, signal);
+	}
+	if (params.page) throw new Error("Use page only with a PDF or Excel workbook.");
+	return { text: await convertDocument(path, signal, onUpdate, command) };
+}
+
+/** Keep extraction warnings visible even when the requested excerpt is on a different page. */
+function sourceWindow(source: SourceText, params: ReadInput): AgentToolResult<ReadToolDetails | undefined> {
+	const result = readTextWindow(source.text, params, source.source);
+	if (source.warning) {
+		result.content.unshift({ type: "text", text: `[Extraction note: ${source.warning}]\n` });
+		result.details = { ...result.details, warning: source.warning } as ReadToolDetails;
+	}
+	return result;
 }
 
 async function runTesseract(inputPath: string, signal?: AbortSignal): Promise<string> {
@@ -738,13 +613,14 @@ async function readHttpUrl(
 	cache: ReadCache,
 	fetchPage: typeof safeFetch,
 ): Promise<AgentToolResult<ReadToolDetails | undefined>> {
-	const key = url.href;
+	const key = `${url.href}\0${params.page ?? 1}`;
 	const saved = cache.get(key);
-	if (saved) return readTextWindow(saved.text, params, saved.source);
-	const render = (text: string, source: string) => {
+	if (saved) return sourceWindow(saved, params);
+	const render = (content: string | Omit<SourceText, "source">, source: string) => {
 		signal?.throwIfAborted();
-		cache.set(key, { source, text }, { ttl: WEB_CACHE_TTL_MS });
-		return readTextWindow(text, params, source);
+		const entry = { source, ...(typeof content === "string" ? { text: content } : content) };
+		cache.set(key, entry, { ttl: WEB_CACHE_TTL_MS });
+		return sourceWindow(entry, params);
 	};
 
 	const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
@@ -792,7 +668,7 @@ async function readHttpUrl(
 	const tempFile = join(tempDir, `content${extension}`);
 	try {
 		await writeFile(tempFile, body, { signal });
-		if (documentExt) return render(await convertDocument(tempFile, signal, onUpdate, getMarkitdownCommand), finalUrl.href);
+		if (documentExt) return render(await convertSource(tempFile, params, signal, onUpdate, getMarkitdownCommand), finalUrl.href);
 		if (!modelSupportsImageInput(ctx)) return render(await convertImage(tempFile, signal, onUpdate, getMarkitdownCommand), finalUrl.href);
 		return await readLocalFile(toolCallId, tempFile, params, signal, onUpdate, ctx, getMarkitdownCommand);
 	} finally {
@@ -819,7 +695,7 @@ export function createEnhancedReadExtension(options: EnhancedReadOptions = {}) {
 		pi.registerTool({
 			...builtinRead,
 			executionMode: "sequential",
-			description: `Read a file, directory, or http(s) URL. Supports text files, images (jpg, png, gif, webp, bmp), and common documents (${DOCUMENT_TYPES_LABEL}). Office documents and web pages are converted to text for reading. Text is prefixed with 1-based line numbers and capped at ${READ_MAX_LINES} lines or 8KB by default. Set all: true to read the entire text in one call, query to find a heading or keyword, or offset and limit to read a particular range.`,
+			description: `Read a file, directory, or http(s) URL. Supports text files, images (jpg, png, gif, webp, bmp), and common documents (${DOCUMENT_TYPES_LABEL}). Office documents and web pages are converted to text for reading. Text is prefixed with 1-based line numbers and capped at ${READ_MAX_LINES} lines or 8KB by default. Use query to find a phrase, offset for later lines, or all for a larger excerpt. Cite PDF page numbers and sheet names with cell addresses. Follow extraction notes for later batches.`,
 			promptSnippet: "Read files, directories, documents, or http(s) URLs",
 			promptGuidelines: [
 				"Use read on a directory to list its contents.",
@@ -831,6 +707,7 @@ export function createEnhancedReadExtension(options: EnhancedReadOptions = {}) {
 					description:
 						"Path to the file or directory to read (relative or absolute), an http(s) URL, or a document (pdf, docx, xlsx, pptx, and similar)",
 				}),
+				page: Type.Optional(Type.Integer({ minimum: 1, description: "Start at this PDF page, or Excel batch of 5000 rows. Keep page unchanged for line offsets." })),
 				offset: Type.Optional(
 					Type.Integer({ minimum: 1, description: "Line number to start reading from (1-indexed)" }),
 				),
@@ -841,7 +718,7 @@ export function createEnhancedReadExtension(options: EnhancedReadOptions = {}) {
 					}),
 				),
 				query: Type.Optional(Type.String({ minLength: 1, maxLength: 160, description: "Heading, keyword or phrase to find, ignoring case. Returns a short passage from the first matching line; start at offset to find a later match." })),
-				all: Type.Optional(Type.Boolean({ description: "Return the entire text in one call. Omit offset, limit, and query when true. Defaults to false." })),
+				all: Type.Optional(Type.Boolean({ description: "Read up to 128 KB of this batch. Omit offset, limit, and query. Defaults to false." })),
 			}),
 			prepareArguments(args) {
 				if (!args || typeof args !== "object") return args as ReadInput;
@@ -865,15 +742,17 @@ export function createEnhancedReadExtension(options: EnhancedReadOptions = {}) {
 				const absolutePath = resolveToolPath(params.path, ctx.cwd);
 				if (await isConvertibleLocalFile(absolutePath)) {
 					const revision = await fileRevision(absolutePath);
-					let result: SourceText | undefined = cache.get(absolutePath, revision);
+					const key = `${absolutePath}\0${params.page ?? 1}`;
+					let result: SourceText | undefined = cache.get(key, revision);
 					if (!result) {
-						const text = await convertDocument(absolutePath, signal, onUpdate, getMarkitdownCommand);
+						const converted = await convertSource(absolutePath, params, signal, onUpdate, getMarkitdownCommand);
 						if (await fileRevision(absolutePath) !== revision) throw new Error("The document changed during conversion. Read it again.");
-						result = { source: absolutePath, text };
-						cache.set(absolutePath, result, { revision });
+						result = { source: absolutePath, ...converted };
+						cache.set(key, result, { revision });
 					}
-					return readTextWindow(result.text, params, path);
+					return sourceWindow({ ...result, source: path }, params);
 				}
+				if (params.page) throw new Error("Use page only with a PDF or Excel workbook.");
 				try {
 					return await readLocalFile(toolCallId, absolutePath, params, signal, onUpdate, ctx, getMarkitdownCommand);
 				} catch (error) {

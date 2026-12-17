@@ -24,6 +24,10 @@ import { homedir } from "node:os";
 import { basename, dirname, sep } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { loadAccess } from "./access.ts";
+import { registerDelete } from "./delete.ts";
+import { extractedValues, extractionNote, passages } from "./documents/records.ts";
+import { registerWriter } from "./documents/write.ts";
+import { fileRevision } from "./read-cache.ts";
 import { isPrivateHost } from "./net-address.ts";
 import { canonical, MAX_LIST_ENTRIES, normalizeToolPath, resolveBuiltinToolPath, resolveToolPath } from "./paths.ts";
 import { isInside, refusalFor } from "./protect.ts";
@@ -46,11 +50,11 @@ const WEB_OFF_TYPE = "pidesk-web-off";
 const WEB_ON_TYPE = "pidesk-web-on";
 const WEB_ON_NOTE = "Note from the app, not the user: web access is switched on again.";
 const WEB_OFF_NOTE =
-	'Note from the app, not the user: web search is switched off. Do not try to look anything up online, and do not use grep or find as a substitute. If this request needs the web, begin your reply with: "Web search is off. Turn on the Search button in the message box and ask again."';
+	'Note from the app, not the user: web search is switched off. Use local file tools normally. Do not look anything up online. If this request needs the web, begin your reply with: "Web search is off. Select Local only in the message box to enable web search, then ask again."';
 const SEARCH_OFF_LINE =
-	"- Web search is switched OFF by the user. You cannot search or open web addresses until they turn on the Search button in the message box.";
+	"- Web search is switched OFF by the user. You cannot search or open web addresses until they switch Local only to Web enabled.";
 const WEB_OFF =
-	"\n\nIMPORTANT: web access is off right now. When a request needs the web, your reply must say: \"Web search is off. Turn on the Search button in the message box and ask again.\" Then offer what you can do from their files or from what you already know, noting it may be out of date.";
+	"\n\nIMPORTANT: web access is off right now. When a request needs the web, your reply must say: \"Web search is off. Select Local only in the message box to enable web search, then ask again.\" Then offer what you can do from their files or from what you already know, noting it may be out of date.";
 
 /** Replaces the prompt's "shared folder only" rules while full access is on. */
 const FULL_ACCESS_RULES: Array<[startsWith: string, replacement: string]> = [
@@ -81,6 +85,12 @@ function lastWebNote(ctx: ExtensionContext): string | undefined {
 }
 
 export default function (pi: ExtensionAPI) {
+	const writer = registerWriter(pi);
+	const trashTool = registerDelete(pi);
+	// Only the local benchmark driver supplies this narrower tool list. It cannot enable web access.
+	const subset = process.env.INHOUSE_BENCH_TOOLS?.split(",");
+	const declined = new Set<string>();
+	let lastRequest: number | undefined;
 	let calls = 0;
 	let refusals = 0;
 	let seen = new Map<string, number>();
@@ -91,13 +101,19 @@ export default function (pi: ExtensionAPI) {
 	pi.on("before_agent_start", (event, ctx) => {
 		// pi also starts runs for extension messages; only the user's own message
 		// starts a new request with a fresh budget.
-		if (event.messageType === "user") {
+		const access = loadAccess();
+		// Automatic continuations share a request id. They must not regain a fresh budget
+		// or ask for permission that the person just declined.
+		if (event.messageType === "user" && (access.requestId === undefined || access.requestId !== lastRequest)) {
+			lastRequest = access.requestId;
+			declined.clear();
+			writer.reset();
+			trashTool.reset();
 			calls = 0;
 			refusals = 0;
 			seen = new Map();
 		}
-		const access = loadAccess();
-		const active = access.answerNow ? [] : toolsFor(access.web);
+		const active = access.answerNow ? [] : toolsFor(access.web).filter((tool) => !subset || subset.includes(tool.name));
 		pi.setActiveTools(active.map((tool) => tool.name));
 		const descriptions = active.map((tool) => `- ${tool.name}: ${access.full ? tool.fullDescription ?? tool.description : tool.description}`);
 		if (!access.web) descriptions.push(SEARCH_OFF_LINE);
@@ -129,6 +145,22 @@ export default function (pi: ExtensionAPI) {
 		return { ...(changed && { systemPrompt }), ...(message && { message }) };
 	});
 
+	// Details live in the same local session as the read result. Do not add
+	// duplicate text to the model context or a separate cross-chat database.
+	pi.on("tool_result", (event, ctx) => {
+		if (event.toolName !== "read" || event.isError) return;
+		const raw = event.input.path;
+		if (typeof raw !== "string" || /^https?:/i.test(normalizeToolPath(raw))) return;
+		const text = event.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n");
+		const details = event.details && typeof event.details === "object" ? event.details : {};
+		const rows = passages(text);
+		const values = extractedValues(rows);
+		const warning = [("warning" in details && details.warning), extractionNote(text)].filter(Boolean).join(" ");
+		let path: string | undefined;
+		try { path = resolveToolPath(raw, ctx.cwd); } catch { /* Removed since the read. */ }
+		return { details: { ...details, path, warning: warning || undefined, values: values.length ? values : undefined } };
+	});
+
 	pi.on("tool_call", async (event, ctx) => {
 		const access = loadAccess();
 		if (access.answerNow) return { block: true, reason: "Answer directly from the conversation. Tools are disabled for this reply." };
@@ -156,13 +188,13 @@ export default function (pi: ExtensionAPI) {
 
 	async function check(event: ToolCallEvent, ctx: ExtensionContext, access: ReturnType<typeof loadAccess>): Promise<Refusal | undefined> {
 		const tool = TOOL_CATALOG.find((entry) => entry.name === event.toolName);
-		if (!tool) return { block: true, reason: `The ${event.toolName} tool is not available.` };
+		if (!tool || (subset && !subset.includes(tool.name))) return { block: true, reason: `The ${event.toolName} tool is not available.` };
 
 		if (tool.access === "dialog" || tool.access === "local") return undefined;
 		const webOff: Refusal = { block: true, reason: "Web access is switched off. Tell the user they can turn it on in the app." };
 		if (tool.access === "web") return access.web ? undefined : webOff;
 
-		const input = event.input as { path?: unknown; limit?: unknown };
+		const input = event.input as { path?: unknown; limit?: unknown; content?: unknown };
 		// A listing of a busy folder can take thousands of tokens; cap it so a few
 		// of them cannot fill the model's memory.
 		if (tool.listing) {
@@ -208,18 +240,31 @@ export default function (pi: ExtensionAPI) {
 			};
 		}
 
-		if (tool.change === "write" && existsSync(path)) {
+		if (tool.change && declined.has(path)) {
+			return { block: true, reason: "The user already declined a change to this file. Leave it unchanged and do not ask again." };
+		}
+		const revision = tool.change === "write" && existsSync(path) ? await fileRevision(path) : undefined;
+		if (revision) {
 			if (!ctx.hasUI) return { block: true, reason: "That file already exists. Choose a new file name." };
 			const replace = await ctx.ui.confirm(
 				`Replace ${basename(path)}?`,
-				"A file with this name already exists. Replacing it cannot be undone.",
+				`A file with this name already exists in ${dirname(path)}. Replacing it cannot be undone.`,
 				{ signal: ctx.signal },
 			);
-			if (!replace) return { block: true, reason: "The user chose not to replace the existing file. Use a new file name." };
+			if (!replace) {
+				declined.add(path);
+				return { block: true, reason: "The user chose not to replace the existing file. Leave it unchanged. Do not retry or save a copy unless requested." };
+			}
+		}
+
+		if (tool.change === "write") {
+			if (typeof input.content !== "string") return { block: true, reason: "Save requires text content." };
+			writer.approve(event.toolCallId, path, revision, input.content);
 		}
 
 		// Every delete is put to the user. A path with nothing at it goes through; the tool reports that.
 		if (tool.change === "trash" && existsSync(path)) {
+			const revision = await fileRevision(path);
 			const home = canonical(homedir());
 			const folder = statSync(path).isDirectory();
 			// Folders that hold everything else: the shared folder and the folders it
@@ -240,7 +285,11 @@ export default function (pi: ExtensionAPI) {
 				`${folder ? "This folder and everything in it" : "This file"} will be moved from ${dirname(path)} to the ${trash}.`,
 				{ signal: ctx.signal },
 			);
-			if (!confirmed) return { block: true, reason: "The user chose not to delete it. Leave it where it is and do not ask again." };
+			if (!confirmed) {
+				declined.add(path);
+				return { block: true, reason: "The user chose not to delete it. Leave it where it is and do not ask again." };
+			}
+			trashTool.approve(event.toolCallId, path, revision);
 		}
 		return undefined;
 	}

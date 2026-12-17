@@ -2,9 +2,9 @@
 
 [Visit the Inhouse website](https://chris4496.github.io/inhouse/)
 
-A desktop assistant for everyday office work that runs a small language model on your own computer. One install, no accounts, no API keys, no terminal.
+A desktop assistant for everyday office work that runs a small language model on your own computer. No account or model API key is required.
 
-It reads documents (PDF, Word, Excel, PowerPoint), compares files, searches the web, and saves what it writes into a folder you choose.
+It reads and creates PDF, Word, Excel and PowerPoint documents, compares passages, and saves files in a folder you choose. Web access is optional.
 
 Inhouse is a shell around pi, an agent harness, with extensions that tune it for small models. pi's source is included in this repository under `vendor/pi`, unmodified, and everything pi needs ships inside the app.
 
@@ -12,13 +12,12 @@ Status: early. macOS (Apple Silicon) and Windows (x64).
 
 ## Install
 
-Unsigned installers are published to GitHub Releases when a `v*` tag is pushed (`.github/workflows/release.yml`):
+Choose a signed build on [GitHub Releases](https://github.com/Chris4496/inhouse/releases) and check its release notes. Older test builds may be unsigned. If your operating system cannot verify the publisher, use a signed release or follow the development instructions below.
 
-- **macOS (Apple Silicon):** Open the `.dmg`, drag **Inhouse** into **Applications**, then clear macOS's download quarantine once in Terminal before opening:
-  ```bash
-  xattr -cr /Applications/Inhouse.app
-  ```
-- **Windows (x64):** Run the `.exe` installer. If Windows SmartScreen appears, click **More info → Run anyway**. Uses `llama.cpp`'s Vulkan backend (NVIDIA, AMD, Intel GPUs, with CPU fallback) and Windows' built-in OCR.
+- On Apple Silicon, open the `.dmg` and drag Inhouse into Applications.
+- On 64-bit Windows, run the `.exe` installer. The engine uses Vulkan with CPU fallback.
+
+After the first model download, local work can run offline. In signed releases, **Settings → App updates** allows a manual check or optional checks and downloads at startup. This contacts GitHub independently of web search. Installation requires a confirmed restart. Save unsent drafts before restarting.
 
 ## How it works
 
@@ -33,7 +32,7 @@ Inhouse.app
 └─ Resources/runtime              built by `npm run bundle`
     ├─ agent/                     pi (built from vendor/pi) + extensions
     ├─ llama/                     pinned llama.cpp release
-    ├─ python/                    standalone CPython with markitdown and ddgs
+    ├─ python/                    standalone CPython with document readers, writers and ddgs
     └─ bin/                       fd, rg, OCR and Trash helpers
 ```
 
@@ -45,29 +44,29 @@ The model weights are not in the installer. On first run the app picks a model f
 | 16 GB | Ling 3.0 Tiny, Q4_K_M | 4.5 GB |
 | 24 GB or more | Ornith 1.5 9B, Q4_K_M, with vision | 6.2 GB |
 
-The model's name under the message box opens a list of the models the machine can run: the automatic pick, plus the best tier of every other family in the catalog that fits its memory. Sharp Spark X2.6 4B (Q6_K_XL, 3.4 GB, needs 16 GB) is offered this way and is never picked automatically (`optIn` in the catalog). Switching restarts the model server and the chat on screen, so it is unavailable while a reply is being written; a model that is not downloaded yet leads to the download screen, which also offers the way back. The choice is kept in `settings.json`.
-
-Only the 16 GB tier has been run so far.
+The picker under the message box lists compatible models, including smaller tiers. Sharp Spark X2.6 4B requires 16 GB and is opt-in. **Settings → Models** shows memory, vision support, local storage, free space and a speed estimate from longer replies on this computer. Verify rechecks the model checksums. Repair downloads missing or damaged files. Remove moves the app's own copy to the system trash. Shared Hugging Face weights stay in place. Switch models or recheck disk space from setup if the model fails to start.
 
 ## Chats and folders
 
-The starters prepare prompts for common document, research, file, and drafting tasks. All available tools remain enabled for every message (subject to the Search toggle and folder/attachment permissions). Search takes one query and returns links and snippets; the assistant can open a result with `read`.
+The sidebar searches titles and visible message text. Pin chats, group them by workspace, or use Tab to reach rename and delete. Manual names take priority over background title generation. Press Cmd/Ctrl+F in a conversation to find text, including older turns. The sidebar uses an asynchronous index of session headers and opening messages. Long conversations load in pages of 24 user turns.
 
-Every conversation is a pi session file in the app's data directory. The sidebar lists them by day. A chat is first titled with the opening line of its first message; once the first reply is in, the model is asked for a short title (`src/core/titles.ts`), which replaces it and is kept in `titles.json`. That request goes straight to the model server, outside the chat, and is dropped if the user sends another message meanwhile. In the list, hovering a chat shows a button that moves it to the Trash. The sidebar can be hidden with the button at its top.
+The folder picker sets the workspace for new chats. Each chat retains its original folder. Drafts and pending attachments are kept separately in memory until you quit. The app remembers files granted to each conversation after a message is accepted. Reattach a file if it came from a chat saved before grant tracking.
 
-Each chat on screen has its own pi process. Leaving a chat while it is still replying keeps that process running in the background: the sidebar shows a spinner next to it, then a dot once the reply is in. Only one chat may be replying at a time, because they share one model server; other chats can be read meanwhile, and sending is blocked until the reply finishes or is stopped. Processes for chats that are neither on screen nor replying are stopped.
-
-The folder button under the message box picks the folder for new chats. A chat keeps the folder it was started in, and files attached in a chat become readable again when it is reopened. Older chats keep their attachment history in the transcript. To read an older attachment outside the shared folder again, reattach it once. A reopened chat shows every message, also the ones pi has since summarised for the model (see below).
+One chat can reply at a time. Read another chat while it works and use **Needs you** to return for a decision. Edit, retry and regenerate send a new message in the same chat. Previous replies and the current draft stay in place. A retry involving file changes first opens for review.
 
 ## When a chat fills the model's memory
 
 pi compacts a conversation when it nears the context window, between replies and between the tool steps of one reply. A single step can still fill the window and stop the reply with "length". The app handles that itself: when a reply is cut for length, it waits for pi's compaction, then asks the model to continue and repeats the user's request, up to three times. `INHOUSE_CONTEXT=16384 INHOUSE_SMOKE_ONLY=context npm run smoke` runs a conversation that outgrows a small window.
 
-## Reading documents and images
+## Working with documents
 
-The assistant can look up a heading or phrase in a document or web page and cite line numbers in the extracted text. While the chat's assistant is running, converted documents are reused until the source file changes. Retrieved web text is reused for up to 15 minutes.
+PDF extraction checks individual pages for missing or sparse text and uses the bundled OS OCR helper on scanned content. PDF batches cover up to 25 pages. Spreadsheet batches cover up to 5,000 rows. The reader reports incomplete extraction and continuation points. Large text files support incremental reads. Converted documents are cached per revision in a live chat. Web text can be reused for up to 15 minutes.
 
-The catalog's smaller models cannot see images, so the read tool turns them into text first. pi's read tool runs a `tesseract` command for that; the app ships its own program under that name (`native/ocr.swift` using macOS Vision + PDFKit on macOS, `native/ocr.cs` using `Windows.Media.Ocr` + `Windows.Data.Pdf` on Windows). It recognises text on the device without bundling Tesseract or language data, and also serves as an automatic OCR fallback for scanned PDFs that have no embedded text layer.
+When the cited page, line or spreadsheet cell can be matched to a recorded passage, select the reference to see the excerpt used in the answer. **Compare text** highlights additions and removals in the two returned excerpts, up to 500 nonempty lines each. Review extracted values, calculator results and warnings under the reply.
+
+Ask for a filename with the desired extension. The writer accepts Markdown headings, emphasis, bullets and tables for Word and PDF, headings for slides, and CSV or Markdown tables for Excel. It can store local formulas, dates, currency and percentage formats. Excel evaluates formulas on open. The writer stages each document, reopens it to check the supplied content, and compares the saved bytes. This cannot establish that a model chose the right facts, totals or destination.
+
+Successful writes appear below the answer with **Open** and **Show in Folder**. Unmatched calls remain unconfirmed after a restart. The app flags failed changes and checks clearly named destinations in simple requests such as `Write report.docx and save totals.xlsx`. It does not infer every possible deliverable from free text.
 
 ## What the assistant can touch
 
@@ -77,9 +76,9 @@ pi has no permission system, so `agent/extensions/guard.ts` is the boundary:
 - File tools work only inside the shared folder (default `~/Documents/Inhouse`) and on files the user attached.
 - Replacing an existing file asks the user first.
 - `delete` (`agent/extensions/delete.ts`) moves a file or folder to the Trash / Recycle Bin through the OS (`native/trash.swift` on macOS, `native/trash.cs` on Windows), and every delete asks the user first. The shared folder itself, the folders that hold it, the home folder and the folders directly in it cannot be deleted, and attached files can only be read.
-- Full access (Settings, off by default, confirmed in a system dialog) lets the file tools leave the shared folder. Still refused: reading or saving hidden files and folders (where tools keep keys, tokens and shell history), `~/Library` (except iCloud Drive and other cloud drives), `~/AppData`, and `.env` files; and saving anywhere outside the home folder and external/data drives, or inside an app bundle. There is still no shell.
+- Full access requires system confirmation and expires when you quit unless you explicitly choose to remember it. It lets file tools leave the shared folder. Still refused: reading or saving hidden files and folders (where tools keep keys, tokens and shell history), `~/Library` (except iCloud Drive and other cloud drives), `~/AppData`, and `.env` files; and saving anywhere outside the home folder and external/data drives, or inside an app bundle. There is still no shell.
 - Credentials and app data stay off limits inside the shared folder too, in case it is the home folder: `~/Library`, credential folders such as `~/.ssh`, the hidden files and folders directly in the home folder, and `.env` files (`agent/extensions/protect.ts`). `grep` searches hidden files, so it leaves out matches in any file the guard would refuse to open.
-- Web access is the Search button in the message box. It is on at every launch; switching it off lasts until the app is quit. When `read` opens a web page, it checks the address each connection goes to and refuses local addresses, including through redirects (`agent/extensions/safe-fetch.ts`).
+- Web access defaults to **Local only**. Click it to switch to **Web enabled**. The choice persists across restarts. Searches may send terms derived from document contents to external providers. When `read` opens a web page, it checks the address each connection goes to and refuses local addresses, including through redirects (`agent/extensions/safe-fetch.ts`).
 - Only files the user picked or dropped can be attached. The "Open" button next to a saved file opens documents and images in their app; other types, which could run something when opened, are shown in Finder instead.
 - Each request has a budget. After three refused tool calls the tools are switched off and the model must answer in words; after six the reply is stopped. The same call is refused the third time, and a request may make 25 tool calls.
 - Folder listings and file searches are capped at 100 entries. `ls` is the app's own (`agent/extensions/list.ts`): it can sort by date, and a cut-off listing says how many items are missing and that name order is not date order.
@@ -110,13 +109,22 @@ Python packages are listed in `requirements.txt` and installed from `requirement
 | `npm run check` | Type-check |
 | `npm run lint` | Lint with Biome |
 | `npm run test:core` | Tests of the chat state, saved chats and the local-address check; needs nothing built |
+| `npm run test:agent` | Real pi child process with scripted local responses, persisted evidence, interrupted saves, approvals and benchmark overrides |
+| `npm run test:supervisor` | Delayed titles, startup recovery, approvals and attachment grants with simulated processes |
+| `npm run test:ui` | Isolated Electron tests with the production renderer and preload |
+| `npm run test:bench` | Deterministic checks of the task generator, scoring, telemetry and comparisons |
+| `npm run test:documents` | Offline OCR, document round trips, write safeguards and export grading using the bundled runtime |
 | `npm run test:guard` | Deterministic tests of the access guard and its limits; no model involved |
 | `npm run test:tools` | Compares what `read` and `grep` show the model with a saved snapshot; no model involved. `-- --update` rewrites it |
 | `npm run smoke` | Headless test of model, agent, tools, guard and chat switching. Add `INHOUSE_SMOKE_WEB=1` or `INHOUSE_SMOKE_DOCS=<file>` for more |
 | `npm run bench` | Runs a set of office tasks against the models, checks the answers and times them. See `bench/README.md` |
+| `npm run bench:hard` | 20 seeded tasks for reasoning, tool use, recovery, multi-turn memory and mixed documents |
+| `npm run bench:exports` | Six tasks graded by reopening Word, Excel, PowerPoint and PDF outputs |
+| `npm run bench:compare -- before.json after.json` | Compare matched experiments, check for regressions and report paired latency |
 | `npm run smoke:ui` | Drives the real window and saves screenshots to `build/smoke` |
-| `npm run pack` | Unpacked app in `release/mac-arm64` |
-| `npm run dist` | DMG in `release/` |
+| `npm run pack` | Unpacked app under `release/`. Use `npm run smoke:packaged -- --dir` to test it |
+| `npm run dist` | Build installers and updater files for the current platform |
+| `npm run smoke:packaged` | Verify the installer hashes, bundled tools and first-run screen without downloads |
 
 Useful environment variables: `INHOUSE_DATA_DIR` and `INHOUSE_WORKSPACE` (keep test runs away from real data), `INHOUSE_MODEL` (force a catalog model), `INHOUSE_THEME` (`light` or `dark`).
 
@@ -124,11 +132,11 @@ If a model is already in the Hugging Face cache (`~/.cache/huggingface/hub`), th
 
 User data lives in `~/Library/Application Support/Inhouse`: `models/`, `sessions/`, `logs/` (a folder per launch; the last ten are kept), `settings.json`.
 
-## Not done yet
+## Distribution and ongoing work
 
-- **Code signing and notarisation.** Release builds are unsigned (ad-hoc signed on macOS), so macOS users clear quarantine once with `xattr -cr` and Windows users click through SmartScreen. `electron-builder.yml` has hardened runtime and entitlements ready if an Apple Developer ID is added later.
-- **Auto-update**, Intel Macs and Linux.
-- **The small-model harness plan** in `docs/agentic-harness-plan.md` (task state, artifact store). The app only applies the general profile through pi's existing flags.
+See the [release guide](docs/releases.md) for signing, notarization, updater metadata and isolated verification. Publishing a new signed build needs the platform credentials. Intel Macs and Linux remain outside the supported installer targets.
+
+The [benchmark guide](bench/README.md) covers model and harness tuning. The [harness design](docs/agentic-harness-plan.md) describes further work on task tracking, validation and recovery.
 
 ## Licences
 

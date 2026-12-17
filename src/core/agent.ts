@@ -146,6 +146,7 @@ export function startAgent(options: AgentOptions): Agent {
 		PI_CODING_AGENT_DIR: agentDir,
 		PI_SKIP_VERSION_CHECK: "1",
 		PI_DDGS_PYTHON: pythonExe,
+		INHOUSE_PYTHON: pythonExe,
 		...(isWin ? { INHOUSE_MARKITDOWN_PYTHON: pythonExe } : { INHOUSE_MARKITDOWN: join(pythonBin, "markitdown") }),
 		INHOUSE_ACCESS_FILE: options.accessFile,
 		// Keep Python from writing .pyc files into the bundled app directory.

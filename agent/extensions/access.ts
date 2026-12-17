@@ -6,6 +6,7 @@ export interface Access {
 	web: boolean;
 	full: boolean;
 	answerNow: boolean;
+	requestId?: number;
 }
 
 export function loadAccess(): Access {
@@ -19,6 +20,7 @@ export function loadAccess(): Access {
 				web: data.web === true,
 				full: data.full === true,
 				answerNow: data.answerNow === true,
+				requestId: typeof data.requestId === "number" ? data.requestId : undefined,
 			};
 		}
 	} catch {
