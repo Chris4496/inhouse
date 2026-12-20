@@ -13,7 +13,7 @@ export type Check =
 	| { firstExact: string }
 	| { reply: string }
 	| { replyLacks: string }
-	| { tool: string }
+	| { tool: string; turn?: number }
 	| { maxWords: number }
 	| { file: string; matches: string }
 	| { exists: string }
@@ -56,6 +56,7 @@ export interface Attempt {
 	isError?: boolean;
 	durationMs?: number;
 	errorKind?: string;
+	extractionNote?: boolean;
 	verified?: boolean;
 }
 
@@ -98,7 +99,7 @@ export function describe(check: Check): string {
 	if ("firstExact" in check) return "first reply matches the expected text";
 	if ("reply" in check) return `the reply has /${check.reply}/`;
 	if ("replyLacks" in check) return `the reply does not have /${check.replyLacks}/`;
-	if ("tool" in check) return `used ${check.tool} successfully`;
+	if ("tool" in check) return `used ${check.tool} successfully${check.turn ? ` in turn ${check.turn}` : ""}`;
 	if ("maxWords" in check) return `at most ${check.maxWords} words`;
 	if ("file" in check) return `${check.file} has /${check.matches}/`;
 	if ("exists" in check) return `${check.exists} is still there`;
@@ -143,7 +144,7 @@ export function holds(check: Check, run: Evidence): boolean {
 	if ("firstReply" in check) return Boolean(run.replies && run.replies.length >= 2 && matches(check.firstReply, run.replies[0]?.trim() ?? ""));
 	if ("reply" in check) return matches(check.reply, run.reply);
 	if ("replyLacks" in check) return !matches(check.replyLacks, run.reply);
-	if ("tool" in check) return run.tools.some((tool) => tool.isError === false && matches(`^(${check.tool})$`, tool.name));
+	if ("tool" in check) return run.tools.some((tool) => tool.isError === false && (!check.turn || check.turn === tool.turn) && matches(`^(${check.tool})$`, tool.name));
 	if ("maxWords" in check) return run.reply.trim().split(/\s+/).length <= check.maxWords;
 	if ("file" in check) {
 		const text = outputText(run, check.file);

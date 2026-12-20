@@ -4,7 +4,9 @@ import { type ReactNode, useDeferredValue, useEffect, useLayoutEffect, useMemo, 
 import type { AppPlatform, DialogRequest, DialogResponse, ModelChoice, Status } from "../shared/types.ts";
 import { Spinner } from "./chat-elements.tsx";
 import { platformCopy } from "./platform.ts";
-import { button, card, cn, linkButton, primaryButton } from "./ui.ts";
+import { AlertIcon, CopyIcon, DisclosureIcon, DoneIcon, DownloadIcon, ModelIcon } from "./icons.tsx";
+import { readableText } from "./state.ts";
+import { button, card, cn, dangerButton, ghostButton, linkButton, messageAction, primaryButton } from "./ui.ts";
 
 marked.setOptions({ gfm: true, breaks: true });
 // Model output is untrusted: no images (they would load from the network), no forms, no styling.
@@ -12,14 +14,6 @@ const SANITIZE = {
 	FORBID_TAGS: ["img", "picture", "video", "audio", "iframe", "form", "input", "button", "style", "svg", "math"],
 	FORBID_ATTR: ["style", "class", "id"],
 };
-
-/**
- * Small models sometimes write a tool call the server cannot parse (an unknown
- * tool, say), and it arrives as text. It means nothing to the reader, so drop it.
- */
-export function readableText(text: string): string {
-	return text.replace(/<tool_call>[\s\S]*?(<\/tool_call>|$)/g, "").trim();
-}
 
 export function Markdown({ text, decorate }: { text: string; decorate?(root: HTMLElement): () => void }) {
 	const root = useRef<HTMLDivElement>(null);
@@ -91,7 +85,7 @@ export function useSlidingText<T extends HTMLElement>() {
 
 	const start = () => {
 		const element = ref.current;
-		if (!element) return;
+		if (!element || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
 		cancelAnimationFrame(frame.current);
 		const began = performance.now();
 		let last = began;
@@ -100,8 +94,9 @@ export function useSlidingText<T extends HTMLElement>() {
 		const step = (now: number) => {
 			// Measured each time: hovering can reveal a button that narrows the text.
 			const hidden = element.scrollWidth - element.clientWidth;
-			// It keeps watching at the end of the slide, in case the text narrows after it got there.
-			if (now - began >= SLIDE_DELAY_MS && hidden > 0) {
+			// Stop measuring once the entire label is visible.
+			if (offset >= hidden) return;
+			if (now - began >= SLIDE_DELAY_MS) {
 				// The ellipsis would otherwise stay over the text sliding past.
 				element.style.textOverflow = "clip";
 				offset = Math.min(hidden, offset + ((now - last) * SLIDE_SPEED) / 1000);
@@ -122,40 +117,36 @@ export function useSlidingText<T extends HTMLElement>() {
 	return { ref, start, stop };
 }
 
+export function CopyButton({ text, label, testId = "copy" }: { text: string | (() => string); label: string; testId?: string }) {
+	const [feedback, setFeedback] = useState<"Copied" | "Copy failed">();
+	useEffect(() => {
+		if (!feedback) return;
+		const timer = window.setTimeout(() => setFeedback(undefined), 1500);
+		return () => window.clearTimeout(timer);
+	}, [feedback]);
+	const copy = async () => {
+		try {
+			await window.desk.copyText(typeof text === "string" ? text : text());
+			setFeedback("Copied");
+		} catch {
+			setFeedback("Copy failed");
+		}
+	};
+	return (
+		<button type="button" className={cn(messageAction, "shrink-0", feedback === "Copied" && "!text-accent", feedback === "Copy failed" && "!text-danger")}
+			data-testid={testId} title={feedback ?? label} aria-label={feedback ?? label} onClick={() => void copy()}>
+			{feedback === "Copied" ? <DoneIcon /> : feedback === "Copy failed" ? <AlertIcon /> : <CopyIcon />}
+			<span className="sr-only" role="status">{feedback}</span>
+		</button>
+	);
+}
+
 /** The small line under a message: when it was written, and a button to copy it. */
 export function MessageMeta({ time, text, align }: { time?: number; text: string; align: "start" | "end" }) {
-	const [copied, setCopied] = useState(false);
-	const timer = useRef<number | undefined>(undefined);
-	useEffect(() => () => window.clearTimeout(timer.current), []);
-	const copy = () => {
-		void window.desk.copyText(text).then(() => {
-			setCopied(true);
-			window.clearTimeout(timer.current);
-			timer.current = window.setTimeout(() => setCopied(false), 1500);
-		});
-	};
 	return (
 		<div className={cn("flex items-center gap-1 text-[0.8rem] text-muted", align === "end" && "justify-end")} data-testid="message-meta">
 			{time !== undefined && <time dateTime={new Date(time).toISOString()}>{formatTime(time)}</time>}
-			<button
-				type="button"
-				className="grid size-7 place-items-center rounded-md hover:bg-hover hover:text-fg"
-				data-testid="copy"
-				title={copied ? "Copied" : "Copy"}
-				aria-label={copied ? "Copied" : "Copy message"}
-				onClick={copy}
-			>
-				<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-					{copied ? (
-						<path d="m3 8.5 3.2 3.2L13 4.8" />
-					) : (
-						<>
-							<rect x="5.5" y="5.5" width="8" height="8" rx="1.8" />
-							<path d="M10.5 5.5V4.3c0-1-.8-1.800-1.800-1.800H4.300c-1 0-1.800.8-1.800 1.800v4.400c0 1 .8 1.800 1.800 1.800h1.200" />
-						</>
-					)}
-				</svg>
-			</button>
+			<CopyButton text={text} label="Copy message" />
 		</div>
 	);
 }
@@ -175,6 +166,8 @@ export function Logo({ className }: { className?: string }) {
 }
 
 export function formatBytes(bytes: number): string {
+	if (bytes < 1024) return `${bytes} B`;
+	if (bytes < 1024 ** 2) return `${Math.ceil(bytes / 1024)} KB`;
 	if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 	return `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
 }
@@ -190,7 +183,6 @@ const setupTitle = "text-2xl font-semibold tracking-tight text-balance";
 const setupLine = "text-fg tabular-nums";
 const setupHint = "text-[0.87rem] text-muted";
 
-/** Everything shown before the assistant is ready. */
 /** On the download screen: the way back to a model that needs no download, or on to another one. */
 function OtherModels({ current, platform }: { current: string; platform: AppPlatform }) {
 	const [models, setModels] = useState<ModelChoice[]>([]);
@@ -201,10 +193,16 @@ function OtherModels({ current, platform }: { current: string; platform: AppPlat
 	if (others.length === 0) return null;
 	const copy = platformCopy(platform);
 	return (
-		<div className="flex flex-col items-center gap-1">
+		<div className="w-full text-left text-sm">
+			<h2 className="mb-1.5 px-2 text-[0.8rem] font-semibold text-muted">Other models</h2>
 			{others.map((model) => (
-				<button type="button" className={linkButton} key={model.id} data-testid="other-model" onClick={() => void window.desk.setModel(model.id)}>
-					Use {model.name} · {model.minRamGb} GB RAM{model.installed ? ` (already on ${copy.device})` : ` (${formatBytes(model.downloadBytes)})`}
+				<button type="button" className={cn(ghostButton, "flex w-full items-center gap-3 !py-2 text-left")} key={model.id} data-testid="other-model" onClick={() => void window.desk.setModel(model.id)}>
+					<ModelIcon />
+					<span className="min-w-0 flex-1">
+						<span className="block font-medium text-fg">{model.name}</span>
+						<span className="block text-xs">{model.minRamGb} GB RAM · {model.installed ? `On ${copy.device}` : `${formatBytes(model.remainingBytes)} to download`}</span>
+					</span>
+					<DisclosureIcon />
 				</button>
 			))}
 		</div>
@@ -225,27 +223,35 @@ export function Setup({ status, platform = "mac", current, onModels }: { status:
 			break;
 		case "needs-model": {
 			const short = status.freeDiskBytes !== null && status.freeDiskBytes < status.remainingBytes * 1.1;
+			const partial = status.remainingBytes < status.model.downloadBytes;
 			body = (
 				<>
-					<h1 className={setupTitle}>One download and you’re set</h1>
-					<p className="text-muted">
-						Inhouse runs {status.model.name} on {copy.device}. Download it once from Hugging Face (
-						{formatBytes(status.model.downloadBytes)}).
-					</p>
-					{short && (
-						<p className="text-danger">
-							{copy.device[0]?.toUpperCase()}{copy.device.slice(1)} has {formatBytes(status.freeDiskBytes ?? 0)} of free space, which is not enough. Free up some space
-							first.
-						</p>
-					)}
-					<button type="button" className={primaryButton} disabled={short} onClick={() => void window.desk.downloadModel()}>
-						Download model
-					</button>
-					<p className={setupHint}>Wi-Fi recommended. If you quit, the download continues where it stopped.</p>
-					<div className="flex flex-wrap justify-center gap-2 text-sm">
-						<button type="button" className={button} data-testid="refresh-disk" onClick={() => void window.desk.retry()}>Recheck disk</button>
-						<button type="button" className={button} onClick={onModels}>Manage models</button>
+					<h1 className="font-serif text-[2rem] leading-tight tracking-tight"><Logo className="mr-[0.35em]" />Set up Inhouse</h1>
+					<p className="max-w-96 text-[0.95rem] text-balance text-muted">Download a model from Hugging Face to run the assistant on {copy.device}.</p>
+					<div className={cn(card, "mt-2 w-full p-4 text-left")}>
+						<div className="flex items-start gap-3">
+							<span className="grid size-10 shrink-0 place-items-center rounded-xl bg-accent/10 text-accent [&_svg]:size-5"><ModelIcon /></span>
+							<div className="min-w-0 flex-1">
+								<div className="flex flex-wrap items-baseline justify-between gap-x-2">
+									<h2 className="font-semibold">{status.model.name}</h2>
+									<span className="text-sm font-medium text-muted tabular-nums">{formatBytes(status.remainingBytes)}{partial && " left"}</span>
+								</div>
+								<p className="text-sm text-muted">{status.model.description}</p>
+							</div>
+						</div>
+						{short && <p className="mt-3 rounded-lg bg-warning/10 px-3 py-2 text-sm text-warning" role="alert">
+							Only {formatBytes(status.freeDiskBytes ?? 0)} free. Clear some space or choose a smaller model.
+						</p>}
+						<button type="button" className={cn(primaryButton, "mt-4 inline-flex min-h-10 w-full items-center justify-center gap-2 !border-accent !bg-accent !text-bg")}
+							disabled={short} data-testid="download-model" onClick={() => void window.desk.downloadModel()}>
+							<DownloadIcon />{partial ? "Resume download" : "Download model"}
+						</button>
+						<div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 text-sm text-muted">
+							<button type="button" className={cn(ghostButton, "-ml-2")} data-testid="refresh-disk" onClick={() => void window.desk.retry()}>Recheck disk</button>
+							<button type="button" className={cn(ghostButton, "-mr-2")} onClick={onModels}>Manage models</button>
+						</div>
 					</div>
+					<p className={setupHint}>You can pause the download and resume it later.</p>
 					<OtherModels current={status.model.id} platform={platform} />
 				</>
 			);
@@ -256,16 +262,21 @@ export function Setup({ status, platform = "mac", current, onModels }: { status:
 			const remaining = status.bytesPerSecond > 0 ? (status.totalBytes - status.receivedBytes) / status.bytesPerSecond : 0;
 			body = (
 				<>
-					<h1 className={setupTitle}>Downloading {status.model.name}</h1>
-					<progress className="h-2 w-full accent-accent" value={fraction} max={1} aria-label="Download progress" />
-					<p className={setupLine}>
-						{formatBytes(status.receivedBytes)} of {formatBytes(status.totalBytes)}
-						{status.bytesPerSecond > 0 && ` · ${formatBytes(status.bytesPerSecond)}/s`}
-						{remaining > 0 && ` · ${formatRemaining(remaining)}`}
-					</p>
-					<button type="button" className={button} onClick={() => void window.desk.cancelDownload()}>
-						Pause
-					</button>
+					<h1 className="font-serif text-[2rem] leading-tight tracking-tight"><Logo className="mr-[0.35em]" />Setting up Inhouse</h1>
+					<div className={cn(card, "mt-2 w-full p-5 text-left tabular-nums")}>
+						<div className="flex items-start justify-between gap-3 font-semibold">
+							<h2>Downloading {status.model.name}</h2>
+							<span className="text-accent">{Math.floor(fraction * 100)}%</span>
+						</div>
+						<progress className="my-3 block h-2 w-full" value={fraction} max={1} aria-label="Download progress" />
+						<div className="flex items-center justify-between gap-2 text-sm">
+							<div className="text-muted">
+								<p>{formatBytes(status.receivedBytes)} of {formatBytes(status.totalBytes)}{status.bytesPerSecond > 0 && ` · ${formatBytes(status.bytesPerSecond)}/s`}</p>
+								{remaining > 0 && <p>{formatRemaining(remaining)}</p>}
+							</div>
+							<button type="button" className={button} onClick={() => void window.desk.cancelDownload()}>Pause</button>
+						</div>
+					</div>
 				</>
 			);
 			break;
@@ -307,7 +318,7 @@ export function Setup({ status, platform = "mac", current, onModels }: { status:
 	}
 	return (
 		<div className="grid min-h-0 flex-1 place-items-center overflow-auto p-6" data-phase={status.phase}>
-			<div className="flex max-w-[440px] flex-col items-center gap-3.5 text-center">{body}</div>
+			<div className="flex w-full min-w-0 max-w-[440px] flex-col items-center gap-3.5 text-center [overflow-wrap:anywhere]">{body}</div>
 		</div>
 	);
 }
@@ -315,27 +326,39 @@ export function Setup({ status, platform = "mac", current, onModels }: { status:
 /** A question from the assistant, shown above the message box. */
 export function DialogSheet({ dialog, onAnswer }: { dialog: DialogRequest; onAnswer(response: DialogResponse): void }) {
 	const [text, setText] = useState("");
+	if (dialog.method === "confirm") {
+		const replace = dialog.title.startsWith("Replace ");
+		const trash = /^Move .+ to the (Trash|Recycle Bin)\?$/s.exec(dialog.title)?.[1];
+		const accept = replace ? "Replace file" : trash ? `Move to ${trash}` : "Confirm";
+		return (
+			<div className={cn(card, "flex max-h-[43vh] flex-col gap-3 !border-warning/35 p-3.5")} role="dialog" aria-labelledby="confirm-title" aria-describedby="confirm-detail" data-testid="dialog">
+				<div className="flex min-h-0 gap-2.5 overflow-y-auto [--scroll-thumb:var(--border)]" data-testid="confirm-body">
+					<span className="grid size-7 shrink-0 place-items-center rounded-full bg-warning/10 text-warning"><AlertIcon /></span>
+					<div className="min-w-0 [overflow-wrap:anywhere]">
+						{/* Confirmation titles contain filenames. Markdown punctuation in a name must stay literal. */}
+						<h2 className="pt-0.5 font-semibold leading-snug whitespace-pre-wrap" id="confirm-title" data-testid="dialog-title">{dialog.title}</h2>
+						<p className="mt-1.5 whitespace-pre-wrap text-sm text-muted" id="confirm-detail">{dialog.message}</p>
+					</div>
+				</div>
+				<div className="flex shrink-0 flex-wrap justify-end gap-2 text-sm">
+					<button type="button" className={button} data-testid="dialog-cancel" onClick={() => onAnswer({ confirmed: false })}>
+						{replace ? "Keep original" : "Cancel"}
+					</button>
+					<button type="button" className={replace || trash ? dangerButton : primaryButton} data-testid="dialog-primary" onClick={() => onAnswer({ confirmed: true })}>
+						{accept}
+					</button>
+				</div>
+			</div>
+		);
+	}
 	return (
 		// A long question scrolls inside the sheet, so the answers below it stay in the window.
-		<div className={cn(card, "flex max-h-[60vh] flex-col px-3.5 py-3")} role="dialog" aria-label={dialog.title} data-testid="dialog">
+		<div className={cn(card, "flex max-h-[45vh] flex-col px-3.5 py-3")} role="dialog" aria-label={dialog.title} data-testid="dialog">
 			<div className="mb-2 min-h-0 shrink overflow-y-auto font-semibold" data-testid="dialog-title">
 				<Markdown text={dialog.title} />
 			</div>
-			{dialog.method === "confirm" && (
-				<>
-					<p className="mb-2.5 text-muted">{dialog.message}</p>
-					<div className="flex justify-end gap-2">
-						<button type="button" className={button} onClick={() => onAnswer({ confirmed: false })}>
-							No
-						</button>
-						<button type="button" className={primaryButton} data-testid="dialog-primary" onClick={() => onAnswer({ confirmed: true })}>
-							Yes
-						</button>
-					</div>
-				</>
-			)}
 			{dialog.method === "select" && (
-				<div className="flex flex-col gap-1.5">
+				<div className="flex min-h-0 flex-col gap-1.5 overflow-y-auto [overflow-wrap:anywhere]">
 					{dialog.options.map((option) => (
 						<button type="button" className={cn(button, "text-left")} data-testid="dialog-option" key={option} onClick={() => onAnswer({ value: option })}>
 							{option}
@@ -359,6 +382,7 @@ export function DialogSheet({ dialog, onAnswer }: { dialog: DialogRequest; onAns
 						autoFocus
 						className="min-w-0 flex-1 rounded-lg border border-line bg-bg px-2.5 py-1.5 text-fg outline-none placeholder:text-muted focus:border-muted"
 						value={text}
+						aria-label={dialog.title}
 						placeholder={dialog.placeholder}
 						onChange={(event) => setText(event.target.value)}
 					/>

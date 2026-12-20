@@ -1,6 +1,8 @@
 import { type ExtractedValue, extractedValues, extractionNote, passages } from "../../agent/extensions/documents/records.ts";
 import { isContinuePrompt, messageText, splitAttachments } from "../shared/attachments.ts";
+import { isAbortMessage } from "../shared/interruption.ts";
 import type { AgentEvent, DialogRequest } from "../shared/types.ts";
+import { pageAddress, type SearchHit, searchHits } from "./web-sources.ts";
 
 export type Item =
 	| { kind: "user"; id: string; text: string; files: string[]; time?: number }
@@ -39,26 +41,33 @@ export interface ToolItem {
 	values?: ExtractedValue[];
 	calculation?: number;
 	verification?: string;
+	bytes?: number;
+	hits?: SearchHit[];
 }
 
 interface ToolResult {
 	content?: unknown;
-	details?: { verified?: boolean; path?: string; warning?: string; value?: number; values?: ExtractedValue[]; verification?: string };
+	details?: { verified?: boolean; path?: string; warning?: string; value?: number; values?: ExtractedValue[]; verification?: string; bytes?: number; hits?: unknown };
 }
 
 function withResult(item: ToolItem, isError: unknown, result?: ToolResult): ToolItem {
-	if (isError === true) return { ...item, status: "error", note: messageText(result?.content) };
+	if (isError === true) {
+		const note = messageText(result?.content);
+		return { ...item, status: isAbortMessage(note) ? "interrupted" : "error", note };
+	}
 	if (isError !== false || !result) return { ...item, status: "interrupted" };
 	const details = result.details;
 	const excerpt = item.name === "read" ? messageText(result.content) : undefined;
 	return {
 		...item, status: "done",
 		excerpt,
+		hits: item.name === "search" ? searchHits(details?.hits) : undefined,
 		values: Array.isArray(details?.values) ? details.values : excerpt ? extractedValues(passages(excerpt)) : undefined,
 		calculation: typeof details?.value === "number" ? details.value : undefined,
 		verification: typeof details?.verification === "string" ? details.verification : undefined,
+		bytes: typeof details?.bytes === "number" && Number.isSafeInteger(details.bytes) && details.bytes >= 0 ? details.bytes : undefined,
 		verified: details?.verified === true,
-		resolvedPath: typeof details?.path === "string" ? details.path : undefined,
+		resolvedPath: typeof details?.path === "string" ? details.path : excerpt ? pageAddress(item.args.file ?? item.args.path ?? item.args.file_path, excerpt) : undefined,
 		warning: typeof details?.warning === "string" ? details.warning : excerpt ? extractionNote(excerpt) : undefined,
 	};
 }
@@ -110,6 +119,19 @@ interface AssistantMessage {
 	stopReason?: string;
 	errorMessage?: string;
 	usage?: Usage;
+}
+
+/** A tool request printed as ordinary text is never evidence that a tool ran. */
+export function readableText(text: string): string {
+	return text.replace(/<tool_call>[\s\S]*?(<\/tool_call>|$)/g, "").trim();
+}
+
+function replyProblem(message: AssistantMessage): string | undefined {
+	if (message.stopReason === "error" && !isAbortMessage(message.errorMessage)) return friendlyError(message.errorMessage);
+	if (message.stopReason !== "stop" || (Array.isArray(message.content) &&
+		message.content.some((block) => block?.type === "toolCall"))) return;
+	const text = messageText(message.content);
+	if (text.includes("<tool_call>") && !readableText(text)) return "The model sent a tool request the app couldn’t run.";
 }
 
 /** The conversation's size when this reply was written, counted the way pi counts it. */
@@ -219,9 +241,10 @@ function reduceAgentEvent(state: ChatState, event: AgentEvent, at: number): Chat
 			}
 			if (message.role !== "assistant") return state;
 			let items = updateLastAssistant(state.items, (item) => ({ ...endThought(item, at), done: true, time: message.timestamp ?? at }));
-			if (message.stopReason === "error") {
-				items = [...items, { kind: "notice", id: nextId(), tone: "error", text: friendlyError(message.errorMessage) }];
-			} else if (message.stopReason === "aborted" && !state.answeringNow) {
+			const problem = replyProblem(message);
+			if (problem) {
+				items = [...items, { kind: "notice", id: nextId(), tone: "error", text: problem }];
+			} else if ((message.stopReason === "aborted" || message.stopReason === "error") && !state.answeringNow) {
 				items = [...items, { kind: "notice", id: nextId(), tone: "info", text: "Stopped." }];
 			}
 			// A reply that ran out of room is continued by the app; see "desk_cut_short".
@@ -342,9 +365,8 @@ export function itemsFromMessages(messages: unknown[]): Item[] {
 				}
 			}
 			flushThought("");
-			if (message.stopReason === "error") {
-				items.push({ kind: "notice", id: nextId(), tone: "error", text: friendlyError(message.errorMessage) });
-			}
+			const problem = replyProblem(message);
+			if (problem) items.push({ kind: "notice", id: nextId(), tone: "error", text: problem });
 		} else if (message.role === "toolResult" && message.toolCallId) {
 			const index = pending.get(message.toolCallId);
 			if (index === undefined) continue;

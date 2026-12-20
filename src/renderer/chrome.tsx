@@ -7,26 +7,10 @@ import { formatBytes, Logo } from "./components.tsx";
 import { modelSpecs } from "./models.tsx";
 import { Modal } from "./modal.tsx";
 import { platformCopy } from "./platform.ts";
-import { button, cn, dangerButton, ghostButton, iconButton, primaryButton } from "./ui.ts";
+import { button, cn, dangerButton, ghostButton, iconButton, primaryButton, segment, segments, shortcut } from "./ui.ts";
 
-export function Icon({ children, size = 16 }: { children: ReactNode; size?: number }) {
-	return (
-		<svg
-			width={size}
-			height={size}
-			viewBox="0 0 16 16"
-			fill="none"
-			stroke="currentColor"
-			strokeWidth="1.4"
-			strokeLinecap="round"
-			strokeLinejoin="round"
-			aria-hidden="true"
-			className="shrink-0"
-		>
-			{children}
-		</svg>
-	);
-}
+import { DisclosureIcon, FileTextIcon, FolderIcon, GlobeIcon, Icon, LockIcon } from "./icons.tsx";
+export { FolderIcon, GlobeIcon, Icon } from "./icons.tsx";
 
 export const PlusIcon = () => (
 	<Icon size={18}>
@@ -51,17 +35,6 @@ export const ChevronIcon = () => (
 const CheckIcon = () => (
 	<Icon>
 		<path d="m3.5 8.5 3 3 6-7" />
-	</Icon>
-);
-export const FolderIcon = () => (
-	<Icon>
-		<path d="M1.8 4.2c0-.6.5-1 1-1h3l1.4 1.5h6c.6 0 1 .4 1 1v6.3c0 .6-.4 1-1 1H2.8c-.5 0-1-.4-1-1z" />
-	</Icon>
-);
-export const GlobeIcon = () => (
-	<Icon>
-		<circle cx="8" cy="8" r="6.2" />
-		<path d="M1.8 8h12.4M8 1.8c1.7 1.7 2.5 3.8 2.5 6.2s-.8 4.5-2.5 6.2c-1.7-1.7-2.5-3.8-2.5-6.2s.8-4.5 2.5-6.2z" />
 	</Icon>
 );
 export const SidebarIcon = () => (
@@ -109,19 +82,38 @@ const GearIcon = () => (
 		</g>
 	</Icon>
 );
-/** Closes a menu on Escape or a click outside `root`. */
+/** Escape returns to the trigger. Moving focus or clicking outside closes the popover. */
 function useDismiss(open: boolean, setOpen: (open: boolean) => void) {
 	const root = useRef<HTMLDivElement>(null);
 	useEffect(() => {
 		if (!open) return;
-		const dismiss = (event: MouseEvent | KeyboardEvent) => {
-			if (event instanceof KeyboardEvent ? event.key === "Escape" : !root.current?.contains(event.target as Node)) setOpen(false);
+		const dismiss = (event: MouseEvent | FocusEvent) => {
+			if (!root.current?.contains(event.target as Node)) setOpen(false);
+		};
+		const keys = (event: KeyboardEvent) => {
+			if (event.defaultPrevented || event.isComposing || !root.current) return;
+			if (event.key === "Escape") {
+				event.preventDefault();
+				setOpen(false);
+				root.current.querySelector("button")?.focus({ preventScroll: true });
+				return;
+			}
+			if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+			const choices = Array.from(root.current.querySelectorAll<HTMLButtonElement>('button[role^="menuitem"]:enabled'));
+			if (!choices.length) return;
+			const index = document.activeElement instanceof HTMLButtonElement ? choices.indexOf(document.activeElement) : -1;
+			const next = event.key === "Home" ? 0 : event.key === "End" ? choices.length - 1 :
+				event.key === "ArrowUp" ? (index <= 0 ? choices.length - 1 : index - 1) : (index + 1) % choices.length;
+			event.preventDefault();
+			choices[next]?.focus();
 		};
 		document.addEventListener("mousedown", dismiss);
-		document.addEventListener("keydown", dismiss);
+		document.addEventListener("focusin", dismiss);
+		document.addEventListener("keydown", keys);
 		return () => {
 			document.removeEventListener("mousedown", dismiss);
-			document.removeEventListener("keydown", dismiss);
+			document.removeEventListener("focusin", dismiss);
+			document.removeEventListener("keydown", keys);
 		};
 	}, [open, setOpen]);
 	return root;
@@ -136,8 +128,8 @@ const THEMES: Array<{ value: Theme; label: string; icon: ReactNode }> = [
 /** Appearance: follow the system, or always light or dark. */
 function ThemeSwitch(props: { theme: Theme }) {
 	return (
-		<div className="flex rounded-lg bg-hover p-0.5" role="radiogroup" aria-label="Appearance" data-testid="theme-switch">
-			{THEMES.map((option) => {
+		<div className={cn(segments, "grid-cols-3")} role="radiogroup" aria-label="Appearance" data-testid="theme-switch">
+			{THEMES.map((option, index) => {
 				const active = option.value === props.theme;
 				return (
 					// biome-ignore lint/a11y/useSemanticElements: a segmented control; buttons with the radio role are the usual pattern
@@ -145,10 +137,17 @@ function ThemeSwitch(props: { theme: Theme }) {
 						type="button"
 						role="radio"
 						aria-checked={active}
-						className={cn(
-							"flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md text-[0.82rem]",
-							active ? "bg-surface text-fg shadow-sm" : "text-muted hover:text-fg",
-						)}
+						className={cn(segment(active), "max-[850px]:[&_svg]:hidden")}
+						tabIndex={active ? 0 : -1}
+						onKeyDown={(event) => {
+							const delta = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
+							if (!delta) return;
+							event.preventDefault();
+							const next = (index + delta + THEMES.length) % THEMES.length;
+							const choice = event.currentTarget.parentElement?.querySelectorAll("button")[next];
+							choice?.focus();
+							choice?.click();
+						}}
 						data-testid={`theme-${option.value}`}
 						title={option.value === "system" ? "Match the system appearance" : `Always ${option.value}`}
 						key={option.value}
@@ -194,9 +193,9 @@ export function SettingsMenu(props: { onUpdates(): void; onModels(): void; theme
 					<ThemeSwitch theme={props.theme} />
 					<hr className="my-2.5 border-line" />
 					<button type="button" data-testid="manage-models" aria-haspopup="dialog" className={cn(ghostButton, "flex w-full items-center justify-between !text-fg")}
-						onClick={() => { setOpen(false); props.onModels(); }}>Models <span aria-hidden="true">›</span></button>
+						onClick={() => { root.current?.querySelector("button")?.focus(); setOpen(false); props.onModels(); }}>Models <DisclosureIcon /></button>
 					<button type="button" data-testid="manage-updates" aria-haspopup="dialog" className={cn(ghostButton, "flex w-full items-center justify-between !text-fg")}
-						onClick={() => { setOpen(false); props.onUpdates(); }}>App updates <span aria-hidden="true">›</span></button>
+						onClick={() => { root.current?.querySelector("button")?.focus(); setOpen(false); props.onUpdates(); }}>App updates <DisclosureIcon /></button>
 					<hr className="my-2.5 border-line" />
 					<div className="flex items-center justify-between gap-3 px-0.5">
 						<span id="full-access-label">Full access</span>
@@ -223,29 +222,13 @@ export function SettingsMenu(props: { onUpdates(): void; onModels(): void; theme
 	);
 }
 
-function helpEntries(platform: AppPlatform): Array<{ title: string; text: string }> {
-	const copy = platformCopy(platform);
-	return [
-		{ title: "Ask in plain words", text: "Type what you need in the message box, or start from one of the suggestions under it." },
-		{
-			title: "Bring your files",
-			text: "Press + or drop files onto the window. It reads PDF, Word, Excel and PowerPoint files, and the text in images.",
-		},
-		{
-			title: "One folder to work in",
-			text: "The assistant reads and saves files only in the folder shown under the message box, and asks before replacing a file. Choose the folder there before you start a chat. To let it reach your other folders, turn on Full access in Settings.",
-		},
-		{ title: "Search the web, or not", text: `Local only is the default. Click it to enable web searches and opening pages. Queries can include file details. Inhouse remembers this choice.` },
-		{
-			title: "Your chats are kept",
-			text: "Each chat is saved in the sidebar. One chat can reply at a time; you can read the others while you wait.",
-		},
-		{
-			title: "Private, and worth checking",
-			text: `The model runs on ${copy.device}, with no account. It is a small model and can be wrong, so check what matters.`,
-		},
-	];
-}
+const helpEntries = [
+	{ icon: <FolderIcon />, title: "Choose a folder", text: "Pick a working folder below the message box before you start. Inhouse asks before replacing files or moving them to the trash." },
+	{ icon: <FileTextIcon />, title: "Check the sources", text: "Use + or drop files into the chat. Follow a citation to its saved passage, or expand activity above a reply to see what was opened and saved." },
+	{ icon: <GlobeIcon />, title: "Control web access", text: "Use the lock or globe in the message box to switch web access on or off. Queries can include file details. The setting applies across chats." },
+	{ icon: <LockIcon />, title: "Keep control of your files", text: "Inhouse can use your shared folder and attachments. Full access in Settings also lets it work in other folders." },
+];
+const shortcuts = [["New chat", "N"], ["Search chats", "K"], ["Find in this chat", "F"], ["Toggle sidebar", "B"]];
 
 /** The help button at the foot of the sidebar, and the introduction it opens. */
 export function HelpButton({ platform }: { platform: AppPlatform }) {
@@ -265,26 +248,37 @@ export function HelpButton({ platform }: { platform: AppPlatform }) {
 				<HelpIcon />
 			</button>
 			{open && (
-				<Modal titleId="help-title" testId="help-panel" className="max-w-[520px]" onDismiss={() => setOpen(false)}>
-						<h2 className="font-serif text-[1.6rem] leading-tight tracking-tight" id="help-title">
-							<Logo className="mr-[0.35em]" />
-							Welcome to Inhouse
-						</h2>
-						<p className="mt-1.5 text-muted">An assistant for everyday office work that runs on {copy.yourDevice}.</p>
-						<dl className="mt-5 flex flex-col gap-3.5">
-							{helpEntries(platform).map((entry) => (
-								<div key={entry.title}>
-									<dt className="font-semibold">{entry.title}</dt>
-									<dd className="text-[0.93rem] text-muted">{entry.text}</dd>
-								</div>
-							))}
-						</dl>
-						<div className="mt-6 flex justify-end">
-							{/* biome-ignore lint/a11y/noAutofocus: a dialog puts the focus on its button */}
-							<button type="button" className={primaryButton} data-testid="help-close" autoFocus onClick={() => setOpen(false)}>
-								Got it
-							</button>
+				<Modal titleId="help-title" testId="help-panel" className="max-w-[550px] !p-0" onDismiss={() => setOpen(false)}>
+					<div className="max-h-[86vh] flex flex-col">
+						<div className="min-h-0 overflow-y-auto p-6">
+							<h2 className="font-serif text-[1.65rem] leading-tight tracking-tight" id="help-title">
+								<Logo className="mr-[0.35em]" />Welcome to Inhouse
+							</h2>
+							<p className="mt-1.5 text-sm text-muted">The assistant runs on {copy.yourDevice}. Check important details in its replies.</p>
+							<dl className="mt-5 flex flex-col gap-4">
+								{helpEntries.map((entry) => (
+									<div key={entry.title} className="relative pl-11">
+										<dt className="font-semibold">
+											<span className="absolute left-0 grid size-8 place-items-center rounded-lg bg-sunken text-accent">{entry.icon}</span>
+											{entry.title}
+										</dt>
+										<dd className="mt-0.5 text-[0.91rem] text-muted">{entry.text}</dd>
+									</div>
+								))}
+							</dl>
+							<h3 className="mt-5 border-t border-line pt-4 font-semibold">Keyboard shortcuts</h3>
+							<dl className="mt-2 grid grid-cols-2 gap-x-8 gap-y-2 text-sm">
+								{shortcuts.map(([action, key]) => (
+									<div key={action} className="flex items-center justify-between gap-2">
+										<dt>{action}</dt><dd><kbd className={shortcut}>{platform === "mac" ? "⌘" : "Ctrl+"}{key}</kbd></dd>
+									</div>
+								))}
+							</dl>
 						</div>
+						<div className="flex justify-end border-t border-line px-6 py-3">
+							<button type="button" className={primaryButton} data-testid="help-close" onClick={() => setOpen(false)}>Got it</button>
+						</div>
+					</div>
 				</Modal>
 			)}
 		</>
@@ -366,10 +360,10 @@ export function ProjectPicker(props: { workspace: string; recent: string[]; disa
 
 	const menuItem = "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-hover";
 	return (
-		<div className="relative" ref={root}>
+		<div className="relative min-w-0 max-w-[260px]" ref={root}>
 			<button
 				type="button"
-				className={cn(ghostButton, "flex max-w-[260px] items-center gap-1.5 !text-fg")}
+				className={cn(ghostButton, "flex max-w-full items-center gap-1.5 !text-fg")}
 				data-testid="project-button"
 				aria-haspopup="menu"
 				aria-expanded={open}
@@ -449,13 +443,13 @@ export function ModelPicker(props: {
 
 	if (models.length < 2) {
 		return (
-			<span className="truncate px-2" title={props.description ? `${props.description} Runs on ${copy.yourDevice}.` : `Runs on ${copy.yourDevice}`}>
+			<span className="max-w-[48%] truncate px-2" title={props.description ? `${props.description} Runs on ${copy.yourDevice}.` : `Runs on ${copy.yourDevice}`}>
 				{props.name || props.label}
 			</span>
 		);
 	}
 	return (
-		<div className="relative min-w-0" ref={root}>
+		<div className="relative min-w-0 max-w-[48%]" ref={root}>
 			<button
 				type="button"
 				className={cn(ghostButton, "flex max-w-full items-center gap-1.5")}

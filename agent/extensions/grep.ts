@@ -83,7 +83,7 @@ export default function grep(pi: ExtensionAPI) {
 
 	pi.registerTool({
 		...builtin,
-		description: `Search file contents for a pattern. Returns matching lines with file paths and line numbers. Respects .gitignore. Output is truncated to ${MAX_MATCHES} matches or ${MAX_BYTES / 1024}KB (whichever is hit first). Long lines are truncated to ${LINE_LENGTH} chars.`,
+		description: `Search across plain text files. For attachments or PDFs use read with query. Returns matching lines with file paths and line numbers. Respects .gitignore. Output is truncated to ${MAX_MATCHES} matches or ${MAX_BYTES / 1024}KB (whichever is hit first). Long lines are truncated to ${LINE_LENGTH} chars.`,
 		parameters: Type.Object({
 			...builtin.parameters.properties,
 			limit: Type.Optional(

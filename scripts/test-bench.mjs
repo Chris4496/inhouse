@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { challenge } from "../bench/hard/suite.ts";
 import { compare, comparisonReport } from "../src/core/comparison.ts";
+import { dashboard } from "../src/core/dashboard.ts";
 import { changes, describe, errorKind, filesIn, fingerprint, fixturePath, holds } from "../src/core/evaluation.ts";
 import { fixedWorkspace, resumeExperiment } from "../src/core/experiment.ts";
 import { explainJson, jsonIssue } from "../src/core/json-check.ts";
@@ -31,7 +32,7 @@ try {
 	assert.equal(fingerprint(a), fingerprint(challenge(17)));
 	assert.notEqual(fingerprint(a), fingerprint(challenge(18)));
 	assert.equal(fingerprint({ x: 1, y: 2 }), fingerprint({ y: 2, x: 1 }));
-	for (const seed of [0, 1, 17, 91, 4294967295]) {
+	for (const seed of [0, 1, 17, 91, 203, 319, 421, 683, 4294967295]) {
 		const suite = challenge(seed);
 		for (const task of suite.tasks) {
 			assert.ok(task.checks.some((check) => "changed" in check));
@@ -54,8 +55,28 @@ try {
 			found.postedCount++;
 		}
 		assert.deepEqual(totals, found);
+		const notice = suite.tasks.find((task) => task.id === "effective-terms").checks[0].json;
+		const [name, sourceLine] = notice.noticeSource.split(":");
+		assert.equal(suite.fixtures[`legal/${name}`].split("\n")[Number(sourceLine) - 1], `Notice: ${notice.noticeDays} calendar days.`);
+		const balances = Object.fromEntries(suite.fixtures["ledger/invoices.csv"].trim().split("\n").slice(1).map((line) => line.split(",")));
+		for (const line of suite.fixtures["ledger/receipts.csv"].trim().split("\n").slice(1)) {
+			const [invoice, amount] = line.split(",");
+			balances[invoice] -= Number(amount);
+		}
+		const unpaid = Object.entries(balances).filter(([, n]) => n > 0).map(([id, n]) => [id, Number(n)]);
+		assert.deepEqual(suite.tasks.find((task) => task.id === "balances").checks[0].json, Object.fromEntries(unpaid));
+		const needed = Number(/Packs needed: (\d+)/.exec(suite.fixtures["ledger/stock.txt"])[1]);
+		const bids = suite.fixtures["ledger/quotes.csv"].trim().split("\n").slice(1).map((line) => {
+			const [vendor, price, minimum, shipping] = line.split(",");
+			const cents = Math.round(Number(price) * 100) * Math.max(needed, Number(minimum)) + Number(shipping) * 100;
+			return { vendor, cost: Math.ceil(cents / 100) };
+		}).sort((a, b) => a.cost - b.cost);
+		assert.ok(bids[0].cost < bids[1].cost);
+		assert.deepEqual(suite.tasks.find((task) => task.id === "quote").checks[0].json, {
+			...bids[0], savings: bids[1].cost - bids[0].cost,
+		});
 	}
-	console.log("PASS replayable fixtures, distinct seeds, source locations and independent ledger totals");
+	console.log("PASS replayable fixtures, distinct seeds, source locations, ledger totals and vendor quotes");
 
 	const ev = { reply: '{"x":12,"y":7}', workspace, tools: [], changed: [] };
 	const json = { y: 7, x: 12 };
@@ -172,6 +193,23 @@ try {
 	assert.ok(!JSON.stringify(m.metrics()).includes("test thought"));
 	console.log("PASS per-turn duplicates, tool pairing, truncated output, and timing without storing thoughts");
 
+	const interruption = new Measurement(workspace);
+	const aborted = { type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "This operation was aborted" } };
+	interruption.startTurn();
+	interruption.expectStop();
+	interruption.record(aborted);
+	assert.deepEqual(interruption.issues, []);
+	assert.equal(interruption.generations[0].stopReason, "aborted");
+	interruption.record({ ...aborted, message: { ...aborted.message, errorMessage: "Server failed while stopping" } });
+	assert.deepEqual(interruption.issues, ["model request failed"]);
+	interruption.startTurn();
+	interruption.record(aborted);
+	assert.equal(interruption.issues.length, 2, "A second-turn failure must not be treated as an intentional Stop");
+	const read = { name: "read", path: "log.txt", turn: 2, isError: false };
+	assert.ok(!holds({ tool: "grep|read", turn: 1 }, { ...ev, tools: [read] }));
+	assert.ok(holds({ tool: "grep|read", turn: 2 }, { ...ev, tools: [read] }));
+	console.log("PASS scripted stops allow a follow-up without hiding unrelated errors");
+
 	function experiment(label, ...scores) {
 		return {
 			suite: "hard-v1", seed: 17, suiteHash: "v1", harnessHash: label, tasks: ["task"], runs: 3, label,
@@ -187,8 +225,53 @@ try {
 	assert.equal(result[0].wins, 1);
 	assert.equal(result[0].losses, 1);
 	assert.equal(result[0].successDeltaSeconds, 3);
+	assert.equal(result[0].before.secondsPerPass, 35);
+	assert.equal(result[0].after.failedSeconds, 1);
+	assert.equal(result[0].after.errorKinds.missing, 3);
+	assert.match(comparisonReport(baseline, candidate, result), /Missing path \| 3 \| 3/);
+	assert.match(compare(baseline, { ...candidate, tuning: { samplingSeed: 52 } })[0].notes.join(), /sampling seeds differ/);
+	const stopped = structuredClone(candidate);
+	Object.assign(stopped.results[0].outcomes[2], { providerTurns: 0, failed: ["agent stopped unexpectedly"] });
+	assert.match(compare(baseline, stopped)[0].notes.join(), /before the first model response/);
+	assert.deepEqual(result[0].byDeadline.find((d) => d.seconds === 15), { seconds: 15, before: 1, after: 2 });
+	const fast = experiment("fast", [true, 0.1], [false, 1], [true, 15.001]);
+	const curve = compare({ ...baseline, timeoutSeconds: 25 }, { ...fast, timeoutSeconds: 25 })[0].byDeadline;
+	assert.deepEqual(curve.map(({ seconds, after }) => [seconds, after]), [[0, 0], [1, 1], [10, 1], [15, 1], [16, 2], [25, 2]]);
+	assert.throws(() => compare({ ...baseline, timeoutSeconds: 0 }, candidate), /time limit/);
 	assert.match(comparisonReport(baseline, candidate, result), /Newly missed checks/);
 	assert.match(report(candidate), /incorrect answer/);
+	const extraction = new Measurement(workspace);
+	extraction.startTurn();
+	for (const [toolName, isError, warning] of [
+		["read", false, "Page 2 could not be fully extracted. PRIVATE_SOURCE"],
+		["read", false, "   "],
+		["read", true, "PRIVATE_SOURCE"],
+		["write", false, "PRIVATE_SOURCE"],
+	]) {
+		extraction.record({ ...start, toolName });
+		extraction.record({ ...end, toolName, isError, result: { details: { warning } } });
+	}
+	const noted = extraction.metrics();
+	assert.equal(noted.readsWithNotes, 1);
+	assert.equal(noted.toolErrors, 1);
+	assert.equal(noted.trace[0].extractionNote, true);
+	assert.doesNotMatch(JSON.stringify(noted), /PRIVATE_SOURCE/);
+	const withNote = structuredClone(baseline);
+	Object.assign(withNote.results[0].outcomes[0], noted);
+	const older = structuredClone(candidate);
+	for (const row of older.results[0].outcomes) delete row.readsWithNotes;
+	const mixed = compare(withNote, older);
+	assert.equal(mixed[0].before.passed, result[0].before.passed);
+	assert.equal(mixed[0].before.readsWithNotes, 1);
+	assert.equal(mixed[0].after.readsWithNotes, undefined);
+	assert.match(report(withNote), /task, run 1 — 1 read with notes/);
+	assert.match(comparisonReport(withNote, older, mixed), /Reads with extraction notes \| 1 \| —/);
+	const notedPage = dashboard(withNote, older, mixed);
+	assert.match(notedPage, /<option value="extraction">/);
+	assert.match(notedPage, /data-flags="[^"]*\bextraction\b/);
+	assert.match(notedPage, /Baseline · 1 read with extraction notes/);
+	assert.doesNotMatch(dashboard(older, older, compare(older, older)), /extraction notes/i);
+	console.log("PASS extraction notes are separate from failures and unavailable in older reports, with no source text retained");
 	assert.equal(percentile([5, 2, 3, 1], 0.5), 2.5);
 	for (const patch of [{ seed: 42 }, { scoringVersion: 2 }, { runs: 2 }, { tasks: ["other"] }, { suiteHash: "v2" }, { contextOverride: 4096 }, { engine: "different" }]) {
 		assert.throws(() => compare(baseline, { ...candidate, ...patch }));
@@ -204,6 +287,36 @@ try {
 	assert.throws(() => compare(baseline, invalid), /Unexpected/);
 	assert.throws(() => compare(baseline, { ...candidate, results: [{ ...candidate.results[0], skipped: "skip" }, ...candidate.results] }), /duplicate/);
 	console.log("PASS paired comparisons, successful-run latency, and rejection of inconsistent inputs");
+
+	const shifted = (run) => ({ ...run, seed: 91, suiteHash: "other-fixture", tuning: { thinking: "default", samplingSeed: 23 } });
+	const trial = {
+		before: shifted(experiment("before", [true, 28], [true, 12], [true, 30])),
+		after: shifted(experiment("after", [true, 20], [true, 8], [false, 11])),
+	};
+	const failed = trial.after.results[0].outcomes[2];
+	failed.failed = ["reply matches the expected JSON"];
+	failed.jsonIssues = [{ target: "reply", kind: "wrapped" }];
+	const combined = (pair) => compare(baseline, candidate, { additional: [pair] });
+	const [pooled] = combined(trial);
+	assert.deepEqual([pooled.n, pooled.wins, pooled.losses, pooled.bothPassed], [6, 1, 2, 3]);
+	assert.equal(pooled.successDeltaSeconds, -4, "Median of the original matched deltas, never the average of seed medians");
+	assert.deepEqual(pooled.bySeed.map((s) => [s.seed, s.before.passed, s.after.passed]), [[17, 2, 2], [91, 3, 2]]);
+	assert.equal(pooled.after.formatOnly, 1);
+	assert.deepEqual(pooled.byDeadline.find((d) => d.seconds === 30), { seconds: 30, before: 4, after: 4 });
+	assert.equal(pooled.byTask[0].missed.after[1].seed, "Seed 91 · sampling 23");
+	assert.equal(pooled.regressions[1].seed, "Seed 91 · sampling 23");
+	assert.match(comparisonReport(baseline, candidate, [pooled]), /2 seed combinations/);
+	assert.throws(() => combined({ before: baseline, after: candidate }), /Duplicate fixture/);
+	assert.throws(() => combined({ before: trial.before, after: { ...trial.after, tuning: { samplingSeed: 25 } } }), /matching sampling/);
+	assert.throws(() => combined({ before: trial.before, after: { ...trial.after, harnessHash: "different" } }), /harness/);
+	assert.throws(() => combined({ before: { ...trial.before, seed: 17 }, after: { ...trial.after, seed: 17 } }), /Different fixtures/);
+	assert.throws(() => combined({ before: trial.before, after: { ...trial.after, tuning: { ...trial.after.tuning, temperature: 0 } } }), /tuning/);
+	const otherWeights = structuredClone(trial);
+	for (const run of Object.values(otherWeights)) run.results[0].weights = "different";
+	assert.throws(() => combined(otherWeights), /weights/);
+	const allFailed = experiment("after", [false, 1], [false, 2], [false, 3]);
+	assert.equal(compare(baseline, allFailed)[0].after.secondsPerPass, undefined);
+	console.log("PASS seed comparisons preserve matched deltas and reject duplicates, tuning drift and incompatible trials");
 
 	const active = { ...candidate, tuning: { thinking: "default", tools: undefined }, results: candidate.results.map((model) => ({ ...model, outcomes: [] })) };
 	const saved = JSON.parse(JSON.stringify({ ...partial, tuning: active.tuning }));
@@ -240,13 +353,32 @@ try {
 	], { stdio: "pipe", encoding: "utf8" });
 	assert.equal(JSON.parse(exportPage())[0].after.fileMismatches, 1);
 	const rendered = readFileSync(page, "utf8");
-	assert.match(rendered, /data-flags="lost won files"/);
+	assert.match(rendered, /data-flags="lost won files repeats missing"/);
+	assert.match(rendered, /Failed or declined tool calls by reason/);
 	assert.match(rendered, /&lt;img src=x/);
 	assert.match(rendered, /incorrect answer/);
 	assert.doesNotMatch(rendered, /PRIVATE_REPLY|<img|<script>broken/);
 	assert.throws(exportPage, /EEXIST/);
 	assert.equal(readFileSync(page, "utf8"), rendered);
 	console.log("PASS offline comparison report escapes labels and failed checks, omits replies, and never overwrites files");
+	const extraA = join(workspace, "other-before.json");
+	const extraB = join(workspace, "other-after.json");
+	const multiPage = join(workspace, "multiple.html");
+	writeFileSync(extraA, JSON.stringify(trial.before));
+	writeFileSync(extraB, JSON.stringify(trial.after));
+	const multiple = execFileSync(process.execPath, [
+		"--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "scripts/compare-bench.mjs", first, second, "--pair", extraA, extraB,
+		"--html", multiPage, "--json",
+	], { stdio: "pipe", encoding: "utf8" });
+	assert.equal(JSON.parse(multiple)[0].bySeed[1].seed, 91);
+	assert.doesNotMatch(multiple, /PRIVATE_REPLY/);
+	const combinedHtml = readFileSync(multiPage, "utf8");
+	assert.match(combinedHtml, /Seed 91 · sampling 23 · Run 3/);
+	assert.match(combinedHtml, /data-points=/);
+	assert.match(combinedHtml, /type="range" min="0" max="360"/);
+	assert.match(combinedHtml, /data-flags="lost won files format repeats missing"/);
+	assert.doesNotMatch(combinedHtml, /PRIVATE_REPLY|<img|<script>broken/);
+	console.log("PASS --pair includes per-seed diagnostics and keeps model replies out of comparison exports");
 } finally {
 	rmSync(workspace, { recursive: true, force: true });
 }

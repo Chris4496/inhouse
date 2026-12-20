@@ -1,12 +1,11 @@
-"""Offline extraction in bounded batches. Output goes into the caller's private scratch directory."""
+"""Offline document extraction bounded by time and output size."""
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
-PDF_BATCH = 25
-SHEET_BATCH = 5000
 MAX_TEXT = 12 * 1024 * 1024
 MAX_ROW = 32 * 1024
 
@@ -34,11 +33,7 @@ def pdf_pages(path, start, scratch, warnings):
     count = len(doc)
     if not 1 <= start <= count:
         raise ValueError(f"Page {start} is outside this {count}-page PDF.")
-    end = min(start - 1 + PDF_BATCH, count)
-    if end < count or start > 1:
-        more = f" Continue with page={end + 1}." if end < count else ""
-        warnings.append(f"PDF pages {start}-{end} of {count}.{more}")
-    for index in range(start - 1, end):
+    for index in range(start - 1, count):
         number = index + 1
         heading = f"## Page {number}"
         text = ""
@@ -92,18 +87,11 @@ def workbook_rows(path):
         book.close()
 
 
-def sheet_lines(path, batch, warnings):
+def sheet_lines(path, warnings):
     from openpyxl.utils import get_column_letter
-    start = (batch - 1) * SHEET_BATCH
     previous = None
-    size = 0
     clipped = 0
-    for index, (sheet, row, values) in enumerate(workbook_rows(path)):
-        if index < start:
-            continue
-        if index >= start + SHEET_BATCH:
-            warnings.append(f"More spreadsheet rows available. Continue with page={batch + 1}.")
-            break
+    for sheet, row, values in workbook_rows(path):
         if sheet != previous:
             previous = sheet
             yield f"## Sheet: {sheet}\n"
@@ -118,25 +106,29 @@ def sheet_lines(path, batch, warnings):
             if len(line) > MAX_ROW:
                 clipped += 1
                 line = line[:MAX_ROW] + " [row truncated]"
-            size += len(line.encode("utf-8"))
-            if size > MAX_TEXT:
-                raise ValueError("This spreadsheet batch is too large. Export the required rows as CSV.")
             yield line + "\n"
     if clipped:
         warnings.append(f"{clipped} oversized row(s) were truncated. Inspect the workbook for missing cells.")
     if previous is None:
-        raise ValueError("No rows in this spreadsheet batch.")
+        raise ValueError("No rows in this spreadsheet.")
 
 
 def extract(source, destination, start):
     warnings = []
     pdf = source.suffix.lower() == ".pdf"
-    parts = pdf_pages(source, start, destination.parent, warnings) if pdf else sheet_lines(source, start, warnings)
+    parts = pdf_pages(source, start, destination.parent, warnings) if pdf else sheet_lines(source, warnings)
+    # Leave room for a final OCR call before the parent's hard timeout.
+    deadline = time.monotonic() + 115
+    size = 0
     with destination.open("w", encoding="utf-8", newline="\n") as output:
         for part in parts:
+            size += len(part.encode("utf-8"))
+            if size > MAX_TEXT or time.monotonic() > deadline:
+                warnings.append("Extraction stopped early. Some of the document is missing.")
+                break
             output.write(part)
-            if output.tell() > MAX_TEXT:
-                raise ValueError("Too much extracted text in this batch. Select a smaller source.")
+    if len(warnings) > 5:
+        warnings = warnings[:4] + [f"{len(warnings) - 4} more extraction issues. Check the original."]
     return {"warning": " ".join(warnings)}
 
 

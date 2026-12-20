@@ -92,9 +92,10 @@ const piDist = join(RUNTIME, "agent", "node_modules", "@earendil-works", "pi-cod
 const pi = await import(pathToFileURL(join(piDist, "index.js")).href);
 
 const registered = new Map();
+let startRead;
 const fakePi = {
 	registerTool: (tool) => registered.set(tool.name, tool),
-	on: () => {},
+	on: (name, handler) => { if (name === "before_agent_start") startRead = handler; },
 	registerCommand: () => {},
 	registerFlag: () => {},
 	getFlag: () => undefined,
@@ -122,7 +123,7 @@ const clean = (value) =>
 	);
 
 async function call(name, args, model = textModel, tool = tools[name]) {
-	const ctx = { cwd: workspace, model };
+	const ctx = { cwd: workspace, model, getContextUsage: () => model.usage };
 	try {
 		const prepared = tool.prepareArguments ? tool.prepareArguments(args) : args;
 		const result = await tool.execute("call", prepared, undefined, undefined, ctx);
@@ -145,20 +146,17 @@ const describe = (tool) =>
 	});
 
 const cases = {
-	"read: a short file": () => call("read", { path: "short.txt" }),
-	"read: a long file is cut at 200 lines": () => call("read", { path: "long.txt" }),
-	"read: a window near the end": () => call("read", { path: "long.txt", offset: 450 }),
-	"read: a limit above 200 is capped": () => call("read", { path: "long.txt", limit: 300 }),
-	"read: a small window": () => call("read", { path: "long.txt", offset: 100, limit: 5 }),
-	"read: an offset past the end": () => call("read", { path: "long.txt", offset: 600 }),
-	"read: a line longer than 8 KB": () => call("read", { path: "wide.txt" }),
-	"read: 8 KB comes before 200 lines": () => call("read", { path: "heavy.txt" }),
-	"read: file_path is accepted for path": () => call("read", { file_path: "short.txt" }),
-	"read: a folder is listed": () => call("read", { path: "folder" }),
-	"read: a missing file": () => call("read", { path: "missing.txt" }),
-	"read: an image for a model that can see": () => call("read", { path: "pixel.png" }, visionModel),
-	"read: a spreadsheet is converted": () => call("read", { path: "sales.xlsx" }),
-	"read: a window of a converted spreadsheet": () => call("read", { path: "sales.xlsx", offset: 250, limit: 10 }),
+	"read: a short file": () => call("read", { file: "short.txt" }),
+	"read: all 500 short lines fit": () => call("read", { file: "long.txt" }),
+	"read: a passage near the end": () => call("read", { file: "long.txt", query: "line 499" }),
+	"read: a missing phrase": () => call("read", { file: "long.txt", query: "deadline" }),
+	"read: a long line": () => call("read", { file: "wide.txt" }),
+	"read: first window of a long document": () => call("read", { file: "heavy.txt" }),
+	"read: a folder is listed": () => call("read", { file: "folder" }),
+	"read: a missing file": () => call("read", { file: "missing.txt" }),
+	"read: an image for a model that can see": () => call("read", { file: "pixel.png" }, visionModel),
+	"read: a spreadsheet is converted": () => call("read", { file: "sales.xlsx" }),
+	"read: a matching spreadsheet row": () => call("read", { file: "sales.xlsx", query: "A250:" }),
 	"grep: 20 matches by default": () => call("grep", { pattern: "line 1", path: "long.txt" }),
 	"grep: a smaller limit": () => call("grep", { pattern: "line", path: "long.txt", limit: 5 }),
 	"grep: a limit above 20 is capped": () => call("grep", { pattern: "line", path: "long.txt", limit: 100 }),
@@ -187,30 +185,81 @@ const prompt = endPrompt(
 const actual = { prompt: clean(prompt), tools: { read: describe(tools.read), grep: describe(tools.grep) }, results: {} };
 for (const [name, run] of Object.entries(cases)) actual.results[name] = await run();
 if (!update) {
+	assert.deepEqual(Object.keys(tools.read.parameters.properties), ["file", "query"]);
+	assert.deepEqual(tools.read.parameters.required, ["file"]);
+	assert.equal(tools.read.parameters.additionalProperties, false);
+	assert.doesNotMatch(JSON.stringify(actual.tools.read), /\b(offset|limit|all)\b|page=/);
+	const roomy = { ...textModel, usage: { tokens: 2500, contextWindow: 65536 } };
+	const access = join(temp, "read-access.json");
+	process.env.INHOUSE_ACCESS_FILE = access;
+	const start = (requestId) => {
+		writeFileSync(access, JSON.stringify({ requestId }));
+		startRead({ messageType: "user" });
+	};
+	start(1);
 	for (const path of ["long.txt", "wide.txt"]) {
 		const lines = readFileSync(join(workspace, path), "utf8").split("\n");
 		const expectedText = lines.map((line, index) => `${index + 1}│${line}`).join("\n");
-		const result = await call("read", { path, all: true });
+		const result = await call("read", { file: path }, roomy);
 		assert.equal(result.content?.[0]?.text, `Source: ${path}\n\n${expectedText}\n\n[Showing lines 1-${lines.length} of ${lines.length}.]`);
 		assert.equal(result.details, undefined);
 	}
-	assert.deepEqual(await call("read", { path: "long.txt", all: false }), actual.results["read: a long file is cut at 200 lines"]);
-	for (const range of [{ offset: 2 }, { limit: 2 }, { query: "line" }]) {
-		const result = await call("read", { path: "long.txt", all: true, ...range });
-		assert.match(result.error, /omit offset, limit, and query/);
+	for (const legacy of [{ path: "short.txt" }, { file_path: "short.txt" }]) {
+		assert.deepEqual(await call("read", legacy), actual.results["read: a short file"]);
 	}
+	assert.deepEqual(tools.read.prepareArguments({ file: "a", path: "b", limit: 1, offset: 7, all: true, page: 9 }), { file: "a" });
 	write("huge.txt", Array.from({ length: 4000 }, (_, index) => `row-${index + 1} ${"x".repeat(40)}`).join("\n"));
-	const capped = await call("read", { path: "huge.txt", all: true });
-	assert.match(capped.content?.[0]?.text ?? "", /Truncated at 128KB to fit context/);
-	assert.equal(capped.details?.truncation?.truncated, true);
-	console.log("PASS read returns all text only when requested, caps huge files, and rejects conflicting range options");
+	const capped = await call("read", { file: "huge.txt" }, { ...textModel, usage: { tokens: 5000, contextWindow: 8192 } });
+	const text = capped.content[0].text;
+	assert.match(text, /row-1 [\s\S]+of 4000\. Repeat this read for more/);
+	assert.doesNotMatch(text, /row-4000 /);
+	assert.doesNotMatch(text, /offset=|page=|limit=|all: true/);
+	assert.ok(Buffer.byteLength(text) < 3200);
+	assert.match((await call("read", { file: "huge.txt", query: "row-2000 " })).content[0].text, /2000│row-2000 /);
+	console.log("PASS file and optional query fit the available context without pagination arguments");
 
-	const fullSheet = await call("read", { path: "sales.xlsx", all: true });
+	const compact = { ...textModel, usage: { tokens: 5000, contextWindow: 8192 } };
+	const window = async (file, query, model = compact) => (await call("read", { file, query }, model)).content[0].text;
+	const collect = async (file, query) => {
+		const rows = [];
+		for (let i = 0; i < 24; i++) {
+			const piece = await window(file, query, i % 2 ? textModel : compact);
+			const numbers = [...piece.matchAll(/^(\d+)│/gm)].map((m) => Number(m[1]));
+			if (query) assert.ok(piece.includes(`Matching lines ${rows.length + 1}-${rows.length + numbers.length} of 40.`));
+			rows.push(...numbers);
+			if (!piece.includes("Repeat this read")) {
+				assert.match(piece, /End of results/);
+				assert.match(await window(file, query), /^End of results/);
+				return rows;
+			}
+			start(1); // Automatic continuation of this request.
+			if (query) assert.match(await window(file, "needle 40 "), /40│needle 40 /);
+		}
+		assert.fail("Did not reach the end");
+	};
+	assert.deepEqual(await collect("heavy.txt"), Array.from({ length: 150 }, (_, i) => i + 1));
+	assert.deepEqual(await collect("needles.txt", "NEEDLE"), Array.from({ length: 40 }, (_, i) => i + 1));
+	start(2);
+	assert.match(await window("heavy.txt"), /\n1│001 /);
+	write("heavy.txt", "replacement\nsecond");
+	assert.match(await window("heavy.txt"), /\n1│replacement/);
+	const wide = "🌍鍵".repeat(2500);
+	write("unicode.txt", wide);
+	let joined = "";
+	for (let i = 0; i < 10; i++) {
+		const part = await window("unicode.txt");
+		joined += part.match(/^1│(.*)$/m)[1];
+		if (!part.includes("Repeat this read")) break;
+	}
+	assert.equal(joined, wide);
+	console.log("PASS changing context, query isolation, exact match coverage, fresh requests, revisions and Unicode fragments");
+
+	const fullSheet = await call("read", { file: "sales.xlsx" }, roomy);
 	assert.match(fullSheet.content?.[0]?.text, /\[Showing lines 1-303 of 303\.\]$/);
 	assert.equal(fullSheet.details, undefined);
-	console.log("PASS read returns the full converted spreadsheet when requested");
+	console.log("PASS read returns the full converted spreadsheet when it fits");
 
-	const listing = await call("read", { path: "large-folder", limit: 200 });
+	const listing = await call("read", { file: "large-folder" });
 	assert.equal(listing.content?.[0]?.text.match(/^entry-/gm)?.length, 100, "read caps directory listings at 100 entries");
 
 	const { createEnhancedReadExtension } = await jiti.import(join(RUNTIME, "agent", "extensions", "enhanced-read.ts"));
@@ -226,23 +275,24 @@ if (!update) {
 		markitdownBin: converter,
 		fetch: async () => {
 			fetches++;
-			return new Response("# Remote policy\nThe remote limit is 80.\n", { headers: { "content-type": "text/plain" } });
+			return new Response(`# Remote policy\nThe remote limit is 80.\n${"more text\n".repeat(800)}`, { headers: { "content-type": "text/plain" } });
 		},
 	})(fakePi);
 	const read = async (args) => (await call("read", args, textModel, registered.get("read"))).content?.[0]?.text ?? "";
-	assert.match(await read({ path: "policy.docx", query: "LIMIT", limit: 1 }), /Source: policy\.docx\nHeading \(line 1\): Costs\n\n2│Nightly limit is 40\./);
-	assert.match(await read({ path: "policy.docx", query: "limit", offset: 3 }), /Heading \(line 3\): Travel\n\n4│Daytime limit is 60\./);
-	assert.match(await read({ path: "policy.docx", query: "allowance" }), /No matching line/);
+	assert.match(await read({ file: "policy.docx", query: "LIMIT" }), /Source: policy\.docx\nHeading \(line 1\): Costs\n\n2│Nightly limit is 40\./);
+	assert.match(await read({ file: "policy.docx", query: "Daytime limit" }), /Heading \(line 3\): Travel\n\n4│Daytime limit is 60\./);
+	assert.match(await read({ file: "policy.docx", query: "allowance" }), /No matching line/);
 	const conversions = () => readFileSync(join(workspace, "policy.docx.calls"), "utf8").replaceAll("\r\n", "\n");
 	assert.equal(conversions(), "converted\n");
 	write("policy.docx", "# Costs\nNightly limit is 50.\n# Travel\nDaytime limit is 60.\n");
-	assert.match(await read({ path: "policy.docx", query: "Costs" }), /Nightly limit is 50/);
+	assert.match(await read({ file: "policy.docx", query: "Costs" }), /Nightly limit is 50/);
 	assert.equal(conversions(), "converted\nconverted\n");
 	console.log("PASS document passages reuse the conversion until the source changes");
 
 	const url = "https://example.com/policy";
-	assert.match(await read({ path: url, query: "limit" }), /Source: https:\/\/example\.com\/policy\nHeading \(line 1\): Remote policy\n\n2│The remote limit is 80\./);
-	assert.match(await read({ path: url, offset: 2 }), /2│The remote limit is 80/);
+	assert.match(await read({ file: url, query: "limit" }), /Source: https:\/\/example\.com\/policy\nHeading \(line 1\): Remote policy\n\n2│The remote limit is 80\./);
+	assert.match(await read({ file: url }), /2│The remote limit is 80/);
+	assert.match(await read({ file: url }), /802│more text[\s\S]+End of results/);
 	assert.equal(fetches, 1);
 	console.log("PASS web passages reuse the fetched source");
 

@@ -48,11 +48,11 @@ The picker under the message box lists compatible models, including smaller tier
 
 ## Chats and folders
 
-The sidebar searches titles and visible message text. Pin chats, group them by workspace, or use Tab to reach rename and delete. Manual names take priority over background title generation. Press Cmd/Ctrl+F in a conversation to find text, including older turns. The sidebar uses an asynchronous index of session headers and opening messages. Long conversations load in pages of 24 user turns.
+Press Cmd/Ctrl+K to search chat titles, folders and message text, even when the sidebar is closed. Use the arrow keys to move through results and Enter to open a chat. **Recent** groups chats by date and **Folders** groups them by workspace. Use Tab to reach pin, rename and delete. Manual names take priority over background title generation. Press Cmd/Ctrl+F to find text in the current conversation, including older turns. Long conversations load in pages of 24 user turns.
 
 The folder picker sets the workspace for new chats. Each chat retains its original folder. Drafts and pending attachments are kept separately in memory until you quit. The app remembers files granted to each conversation after a message is accepted. Reattach a file if it came from a chat saved before grant tracking.
 
-One chat can reply at a time. Read another chat while it works and use **Needs you** to return for a decision. Edit, retry and regenerate send a new message in the same chat. Previous replies and the current draft stay in place. A retry involving file changes first opens for review.
+One chat can reply at a time. Read another chat while it works and use **Needs you** to return for a decision. The magnifying glass in the title bar searches the current chat. Enter and Shift+Enter move between matches. Escape returns to the message box. The circular arrow beside Copy regenerates a reply. Edit, retry and regenerate send a new message in the same chat, preserving previous replies and the current draft. Requests involving file changes open for review before resubmission.
 
 ## When a chat fills the model's memory
 
@@ -60,13 +60,19 @@ pi compacts a conversation when it nears the context window, between replies and
 
 ## Working with documents
 
-PDF extraction checks individual pages for missing or sparse text and uses the bundled OS OCR helper on scanned content. PDF batches cover up to 25 pages. Spreadsheet batches cover up to 5,000 rows. The reader reports incomplete extraction and continuation points. Large text files support incremental reads. Converted documents are cached per revision in a live chat. Web text can be reused for up to 15 minutes.
+The model calls `read(file, query?)`. The reader fits numbered text to the remaining context. When more text is available, the model can repeat the same call for the next section. A keyword or phrase searches the extracted text across pages and sheets and reports how many matching lines were returned. The reader tracks each file and query separately. A new request or a changed file starts fresh. A query such as `page 4` selects a PDF page. The bundled OCR helper handles scanned pages. PDF and workbook extraction has time and size limits, and the app flags incomplete extraction on the source card. Converted documents are cached per revision in a live chat. Web text can be reused for up to 15 minutes.
 
-When the cited page, line or spreadsheet cell can be matched to a recorded passage, select the reference to see the excerpt used in the answer. **Compare text** highlights additions and removals in the two returned excerpts, up to 500 nonempty lines each. Review extracted values, calculator results and warnings under the reply.
+Select a linked page, line range or spreadsheet cell to see the excerpt the assistant received. Ambiguous references stay plain. The copy icon in the viewer copies the highlighted text or just the cited cell value. Open a **Sources** card to review and copy the combined excerpt from a file or page. This uses the saved conversation, even if the original has changed.
+
+Expand activity above the reply to inspect a single read, see a calculation or revisit search results, including unopened links. External pages open in your browser when you follow a link.
+
+**Compare text** highlights additions and removals in two excerpts, up to 500 nonempty lines each. Swap the files or select **Changes only** to skip unchanged lines. The values panel groups extracted values by source and links each matched value to its location. Calculator results appear alongside the expressions.
 
 Ask for a filename with the desired extension. The writer accepts Markdown headings, emphasis, bullets and tables for Word and PDF, headings for slides, and CSV or Markdown tables for Excel. It can store local formulas, dates, currency and percentage formats. Excel evaluates formulas on open. The writer stages each document, reopens it to check the supplied content, and compares the saved bytes. This cannot establish that a model chose the right facts, totals or destination.
 
-Successful writes appear below the answer with **Open** and **Show in Folder**. Unmatched calls remain unconfirmed after a restart. The app flags failed changes and checks clearly named destinations in simple requests such as `Write report.docx and save totals.xlsx`. It does not infer every possible deliverable from free text.
+Successful writes appear below the answer with the recorded path and size. Use **Open** for supported documents or locate the file in Finder or File Explorer. If a later action in this chat replaces or removes a file, its earlier card shows what happened and hides the outdated shortcut. Unmatched calls remain unconfirmed after a restart. Declined changes stay visible without a retry prompt.
+
+File status comes from recorded saves and deletions. If an operation fails or is interrupted, the app flags it and keeps completed files available. Expand **Assistant reply** to see the model's account. The app cannot verify a destination the model never attempted.
 
 ## What the assistant can touch
 
@@ -80,7 +86,7 @@ pi has no permission system, so `agent/extensions/guard.ts` is the boundary:
 - Credentials and app data stay off limits inside the shared folder too, in case it is the home folder: `~/Library`, credential folders such as `~/.ssh`, the hidden files and folders directly in the home folder, and `.env` files (`agent/extensions/protect.ts`). `grep` searches hidden files, so it leaves out matches in any file the guard would refuse to open.
 - Web access defaults to **Local only**. Click it to switch to **Web enabled**. The choice persists across restarts. Searches may send terms derived from document contents to external providers. When `read` opens a web page, it checks the address each connection goes to and refuses local addresses, including through redirects (`agent/extensions/safe-fetch.ts`).
 - Only files the user picked or dropped can be attached. The "Open" button next to a saved file opens documents and images in their app; other types, which could run something when opened, are shown in Finder instead.
-- Each request has a budget. After three refused tool calls the tools are switched off and the model must answer in words; after six the reply is stopped. The same call is refused the third time, and a request may make 25 tool calls.
+- A request allows up to 25 tool calls. Two consecutive results already seen in this request prompt a change of approach. A third consecutive repeat switches tools off for the reply. A new result resets the repeat count. Separately, three refused calls disable the tools and six stop the reply.
 - Folder listings and file searches are capped at 100 entries. `ls` is the app's own (`agent/extensions/list.ts`): it can sort by date, and a cut-off listing says how many items are missing and that name order is not date order.
 - pi reads its settings from the app's own data directory and never loads `~/.pi`, project `.pi` folders, `AGENTS.md`, skills or cloud provider keys.
 
@@ -120,6 +126,7 @@ Python packages are listed in `requirements.txt` and installed from `requirement
 | `npm run bench` | Runs a set of office tasks against the models, checks the answers and times them. See `bench/README.md` |
 | `npm run bench:hard` | 20 seeded tasks for reasoning, tool use, recovery, multi-turn memory and mixed documents |
 | `npm run bench:exports` | Six tasks graded by reopening Word, Excel, PowerPoint and PDF outputs |
+| `npm run bench:trial -- …` | Run a baseline and one candidate across matched seeds, alternate their order and save an offline comparison |
 | `npm run bench:compare -- before.json after.json` | Compare matched experiments, check for regressions and report paired latency |
 | `npm run smoke:ui` | Drives the real window and saves screenshots to `build/smoke` |
 | `npm run pack` | Unpacked app under `release/`. Use `npm run smoke:packaged -- --dir` to test it |
@@ -136,7 +143,7 @@ User data lives in `~/Library/Application Support/Inhouse`: `models/`, `sessions
 
 See the [release guide](docs/releases.md) for signing, notarization, updater metadata and isolated verification. Publishing a new signed build needs the platform credentials. Intel Macs and Linux remain outside the supported installer targets.
 
-The [benchmark guide](bench/README.md) covers model and harness tuning. The [harness design](docs/agentic-harness-plan.md) describes further work on task tracking, validation and recovery.
+The [benchmark guide](bench/README.md) covers model and harness tuning. The [local trial results](docs/benchmark-results.md) compare two small models and identify the next changes to test. The [harness design](docs/agentic-harness-plan.md) describes further work on task tracking, validation and recovery.
 
 ## Licences
 

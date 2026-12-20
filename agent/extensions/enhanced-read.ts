@@ -14,8 +14,7 @@
  *   images are converted to Markdown with markitdown plus OCR (tesseract)
  *   instead of being omitted
  * - other images go to the built-in read, which resizes and attaches them
- * - text is read here with line numbers (`42│`): at most 200 lines or 8 KB
- *   by default, with offset to page or all: true to read the entire text
+ * - text is numbered and sized to the remaining context, with optional full-source search
  *
  * HTML main content is extracted to Markdown with Defuddle before the line
  * window is applied. Other text and JSON responses are kept as-is.
@@ -28,6 +27,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { access, constants, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -40,15 +40,16 @@ import {
 	type ExtensionContext,
 	type ExtensionToolContext,
 	type ReadToolDetails,
-	} from "@earendil-works/pi-coding-agent";
+} from "@earendil-works/pi-coding-agent";
 import { isRefusedAddress, safeFetch } from "./safe-fetch.ts";
 import { Defuddle } from "defuddle/node";
 import { Type } from "typebox";
-import { READ_MAX_LINES, type ReadInput, readTextFile, readTextWindow } from "./documents/text.ts";
+import { loadAccess } from "./access.ts";
+import { normalizeQuery, readBudget, type ReadCursor, type ReadInput, readTextFile, readTextWindow } from "./documents/text.ts";
 import { extractDocument } from "./documents/bridge.ts";
 import { detectImageType, detectImageTypeOfFile } from "./image-type.ts";
 import { listDirectory } from "./list.ts";
-import { MAX_LIST_ENTRIES, normalizeToolPath, resolveToolPath } from "./paths.ts";
+import { MAX_LIST_ENTRIES, normalizeToolPath, readFileArgument, resolveToolPath } from "./paths.ts";
 import { fileRevision, ReadCache, type SourceText } from "./read-cache.ts";
 
 const FETCH_TIMEOUT_MS = 30_000;
@@ -133,8 +134,6 @@ const DOCUMENT_MIME_EXTENSIONS: Record<string, string> = {
 	"application/vnd.ms-outlook": ".msg",
 	"application/x-ipynb+json": ".ipynb",
 };
-
-const DOCUMENT_TYPES_LABEL = "pdf, doc, docx, ppt, pptx, xls, xlsx, xlsm, odt, ods, odp, rtf, epub, msg, ipynb";
 
 function isDirectoryReadError(error: unknown): boolean {
 	if (!error || typeof error !== "object") return false;
@@ -435,7 +434,7 @@ async function readLocalFile(
 		if (params.query) throw new Error("Use read without query to view an image.");
 		return createReadToolDefinition(ctx.cwd).execute(
 			toolCallId,
-			{ path: filePath, offset: params.offset, limit: params.limit },
+			{ path: filePath },
 			signal,
 			onUpdate,
 			ctx,
@@ -498,13 +497,12 @@ async function convertDocument(
 	}
 }
 
-async function convertSource(path: string, params: ReadInput, signal: AbortSignal | undefined,
+async function convertSource(path: string, signal: AbortSignal | undefined,
 	onUpdate: AgentToolUpdateCallback<ReadToolDetails | undefined> | undefined, command: MarkitdownCommand): Promise<Omit<SourceText, "source">> {
 	if (PAGED.has(extname(path).toLowerCase())) {
 		if ((await stat(path)).size > MAX_PAGED_BYTES) throw new Error("This file exceeds the 256 MB limit. Split it before reading.");
-		return extractDocument(path, params.page ?? 1, signal);
+		return extractDocument(path, 1, signal);
 	}
-	if (params.page) throw new Error("Use page only with a PDF or Excel workbook.");
 	return { text: await convertDocument(path, signal, onUpdate, command) };
 }
 
@@ -612,15 +610,16 @@ async function readHttpUrl(
 	getMarkitdownCommand: MarkitdownCommand,
 	cache: ReadCache,
 	fetchPage: typeof safeFetch,
+	show: (source: SourceText) => Promise<AgentToolResult<ReadToolDetails | undefined>>,
 ): Promise<AgentToolResult<ReadToolDetails | undefined>> {
-	const key = `${url.href}\0${params.page ?? 1}`;
+	const key = url.href;
 	const saved = cache.get(key);
-	if (saved) return sourceWindow(saved, params);
+	if (saved) return show(saved);
 	const render = (content: string | Omit<SourceText, "source">, source: string) => {
 		signal?.throwIfAborted();
 		const entry = { source, ...(typeof content === "string" ? { text: content } : content) };
 		cache.set(key, entry, { ttl: WEB_CACHE_TTL_MS });
-		return sourceWindow(entry, params);
+		return show(entry);
 	};
 
 	const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
@@ -668,7 +667,7 @@ async function readHttpUrl(
 	const tempFile = join(tempDir, `content${extension}`);
 	try {
 		await writeFile(tempFile, body, { signal });
-		if (documentExt) return render(await convertSource(tempFile, params, signal, onUpdate, getMarkitdownCommand), finalUrl.href);
+		if (documentExt) return render(await convertSource(tempFile, signal, onUpdate, getMarkitdownCommand), finalUrl.href);
 		if (!modelSupportsImageInput(ctx)) return render(await convertImage(tempFile, signal, onUpdate, getMarkitdownCommand), finalUrl.href);
 		return await readLocalFile(toolCallId, tempFile, params, signal, onUpdate, ctx, getMarkitdownCommand);
 	} finally {
@@ -689,72 +688,81 @@ export function createEnhancedReadExtension(options: EnhancedReadOptions = {}) {
 	};
 
 	return function enhancedRead(pi: ExtensionAPI) {
-		const builtinRead = createReadToolDefinition(process.cwd());
 		const cache = new ReadCache();
+		// A null cursor marks an exhausted multi-window read. One-shot reads stay repeatable.
+		const positions = new Map<string, { revision: string; cursor: ReadCursor | null }>();
+		let lastRequest: number | undefined;
+		pi.on("before_agent_start", (event) => {
+			if (event.messageType !== "user") return;
+			const { requestId } = loadAccess();
+			if (requestId === undefined || requestId !== lastRequest) positions.clear();
+			lastRequest = requestId;
+		});
 
 		pi.registerTool({
-			...builtinRead,
+			name: "read",
+			label: "Read",
 			executionMode: "sequential",
-			description: `Read a file, directory, or http(s) URL. Supports text files, images (jpg, png, gif, webp, bmp), and common documents (${DOCUMENT_TYPES_LABEL}). Office documents and web pages are converted to text for reading. Text is prefixed with 1-based line numbers and capped at ${READ_MAX_LINES} lines or 8KB by default. Use query to find a phrase, offset for later lines, or all for a larger excerpt. Cite PDF page numbers and sheet names with cell addresses. Follow extraction notes for later batches.`,
-			promptSnippet: "Read files, directories, documents, or http(s) URLs",
-			promptGuidelines: [
-				"Use read on a directory to list its contents.",
-				"Use query to find a passage in a large document. For citations, use the source name and the line number before │.",
-				"Images are read with OCR when the model cannot see them.",
-			],
+			description: "Read a file, attachment, folder or web page. Add query to find a passage. Repeat the same read only if it offers more.",
+			promptSnippet: "Read a file or find a passage in it",
+			promptGuidelines: ["For an attachment, use read with query to find text. Cite PDF pages or spreadsheet cells when available."],
 			parameters: Type.Object({
-				path: Type.String({
-					description:
-						"Path to the file or directory to read (relative or absolute), an http(s) URL, or a document (pdf, docx, xlsx, pptx, and similar)",
-				}),
-				page: Type.Optional(Type.Integer({ minimum: 1, description: "Start at this PDF page, or Excel batch of 5000 rows. Keep page unchanged for line offsets." })),
-				offset: Type.Optional(
-					Type.Integer({ minimum: 1, description: "Line number to start reading from (1-indexed)" }),
-				),
-				limit: Type.Optional(
-					Type.Integer({
-						minimum: 1,
-						description: `Maximum number of lines to read (values above ${READ_MAX_LINES} are capped)`,
-					}),
-				),
-				query: Type.Optional(Type.String({ minLength: 1, maxLength: 160, description: "Heading, keyword or phrase to find, ignoring case. Returns a short passage from the first matching line; start at offset to find a later match." })),
-				all: Type.Optional(Type.Boolean({ description: "Read up to 128 KB of this batch. Omit offset, limit, and query. Defaults to false." })),
-			}),
+				file: Type.String({ minLength: 1, description: "File or folder path, or URL" }),
+				query: Type.Optional(Type.String({ minLength: 1, maxLength: 160, description: "Keyword, phrase, or PDF page such as page 4" })),
+			}, { additionalProperties: false }),
 			prepareArguments(args) {
-				if (!args || typeof args !== "object") return args as ReadInput;
-				const input = args as { path?: unknown; file_path?: unknown };
-				if (typeof input.path === "string") return args as ReadInput;
-				if (typeof input.file_path === "string") {
-					return { ...input, path: input.file_path } as ReadInput;
-				}
-				return args as ReadInput;
+				// Older turns may still show the model the former path spelling.
+				const input = (args ?? {}) as Record<string, unknown>;
+				const file = readFileArgument(input);
+				return { file: typeof file === "string" ? file : "", ...(input.query != null && { query: input.query as string }) };
 			},
-			async execute(toolCallId, params, signal, onUpdate, ctx) {
-				if (signal?.aborted) throw new Error("Operation aborted");
-				if (params.all && (params.offset !== undefined || params.limit !== undefined || params.query !== undefined)) {
-					throw new Error("To read the entire text with all: true, omit offset, limit, and query.");
-				}
+			async execute(toolCallId, input, signal, onUpdate, ctx) {
+				signal?.throwIfAborted();
+				if (!input.file.trim()) throw new Error("Specify a file to read.");
+				const params: ReadInput = { path: input.file, query: input.query, budget: readBudget(ctx) };
 				const path = normalizeToolPath(params.path);
 				const url = parseHttpUrl(path);
-				if (url) {
-					return readHttpUrl(toolCallId, url, { ...params, path }, signal, onUpdate, ctx, getMarkitdownCommand, cache, options.fetch ?? safeFetch);
+				const target = url?.href ?? resolveToolPath(params.path, ctx.cwd);
+				const key = JSON.stringify([target, normalizeQuery(input.query?.trim() ?? "")]);
+				type Result = AgentToolResult<ReadToolDetails | undefined>;
+				async function advance(revision: string, read: () => Result | Promise<Result>): Promise<Result> {
+					const saved = positions.get(key);
+					if (saved?.revision === revision) {
+						if (!saved.cursor) return {
+							content: [{ type: "text", text: "End of results. There is no more text for this read." }],
+							details: undefined,
+						};
+						params.cursor = saved.cursor;
+					}
+					const result = await read();
+					signal?.throwIfAborted();
+					if (params.next || params.cursor) positions.set(key, { revision, cursor: params.next ?? null });
+					else positions.delete(key);
+					return result;
 				}
-				const absolutePath = resolveToolPath(params.path, ctx.cwd);
+				if (url) {
+					return readHttpUrl(toolCallId, url, params, signal, onUpdate, ctx, getMarkitdownCommand, cache, options.fetch ?? safeFetch,
+						(source) => advance(createHash("sha256").update(source.text).digest("hex"), () => sourceWindow(source, params)));
+				}
+				const absolutePath = target;
+				const revision = await fileRevision(absolutePath);
 				if (await isConvertibleLocalFile(absolutePath)) {
-					const revision = await fileRevision(absolutePath);
-					const key = `${absolutePath}\0${params.page ?? 1}`;
-					let result: SourceText | undefined = cache.get(key, revision);
+					let result: SourceText | undefined = cache.get(absolutePath, revision);
 					if (!result) {
-						const converted = await convertSource(absolutePath, params, signal, onUpdate, getMarkitdownCommand);
+						const converted = await convertSource(absolutePath, signal, onUpdate, getMarkitdownCommand);
 						if (await fileRevision(absolutePath) !== revision) throw new Error("The document changed during conversion. Read it again.");
 						result = { source: absolutePath, ...converted };
-						cache.set(key, result, { revision });
+						cache.set(absolutePath, result, { revision });
 					}
-					return sourceWindow({ ...result, source: path }, params);
+					const source = { ...result, source: path };
+					return advance(revision, () => sourceWindow(source, params));
 				}
-				if (params.page) throw new Error("Use page only with a PDF or Excel workbook.");
 				try {
-					return await readLocalFile(toolCallId, absolutePath, params, signal, onUpdate, ctx, getMarkitdownCommand);
+					return await advance(revision, async () => {
+						const result = await readLocalFile(toolCallId, absolutePath, params, signal, onUpdate, ctx, getMarkitdownCommand);
+						if (await fileRevision(absolutePath) !== revision) throw new Error("The file changed during reading. Read it again.");
+						return result;
+					});
 				} catch (error) {
 					if (!isDirectoryReadError(error)) throw error;
 					if (params.query) throw new Error("Pass a file path to search its text. Use read without query to list a folder.");
@@ -762,7 +770,7 @@ export function createEnhancedReadExtension(options: EnhancedReadOptions = {}) {
 						content: [
 							{
 								type: "text" as const,
-								text: listDirectory(absolutePath, { limit: Math.min(params.limit ?? MAX_LIST_ENTRIES, MAX_LIST_ENTRIES) }),
+								text: listDirectory(absolutePath, { limit: MAX_LIST_ENTRIES }),
 							},
 						],
 						details: undefined,

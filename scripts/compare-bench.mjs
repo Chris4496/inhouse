@@ -6,7 +6,9 @@ import { compare, comparisonReport } from "../src/core/comparison.ts";
 
 const [from, to, ...options] = process.argv.slice(2);
 try {
-	if (!from || !to) throw new Error("Usage: npm run bench:compare -- baseline.json candidate.json [--model ID] [--allow-context] [--json] [--html report.html] [--fail-on-regression]");
+	if (!from || !to) throw new Error("Usage: npm run bench:compare -- baseline.json candidate.json [--pair baseline2.json candidate2.json] [--model ID] [--allow-context] [--json] [--html report.html] [--fail-on-regression]");
+	const read = (file) => JSON.parse(readFileSync(file, "utf8"));
+	const additional = [];
 	let model;
 	let json = false;
 	let html;
@@ -15,6 +17,11 @@ try {
 	while (options.length) {
 		const option = options.shift();
 		if (option === "--model" && options.length) model = options.shift();
+		else if (option === "--pair") {
+			const [baseline, candidate] = options.splice(0, 2);
+			if (!candidate || baseline.startsWith("--") || candidate.startsWith("--")) throw new Error("--pair requires two filenames.");
+			additional.push({ before: read(baseline), after: read(candidate) });
+		}
 		else if (option === "--allow-context") allowContext = true;
 		else if (option === "--json") json = true;
 		else if (option === "--html" && options.length && !html) {
@@ -24,9 +31,9 @@ try {
 		else if (option === "--fail-on-regression") fail = true;
 		else throw new Error(`Invalid comparison option ${option}.`);
 	}
-	const before = JSON.parse(readFileSync(from, "utf8"));
-	const after = JSON.parse(readFileSync(to, "utf8"));
-	const results = compare(before, after, { model, allowContext });
+	const before = read(from);
+	const after = read(to);
+	const results = compare(before, after, { model, allowContext, additional });
 	if (html) {
 		writeFileSync(html, dashboard(before, after, results), { flag: "wx", mode: 0o600 });
 		console.error(`Saved comparison to ${html}`);

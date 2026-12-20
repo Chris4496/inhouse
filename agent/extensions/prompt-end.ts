@@ -29,16 +29,18 @@ function today(): string {
 	return `${now.getFullYear()}-${month}-${day}`;
 }
 
-export function endPrompt(systemPrompt: string, cwd: string, date = today()): string {
+export function endPrompt(systemPrompt: string, cwd: string, date = today(), relativeCwd = false): string {
 	if (systemPrompt.includes("\nCurrent date: ")) return systemPrompt;
 	const section = CWD_SECTION.exec(systemPrompt);
 	const body = (section ? systemPrompt.replace(CWD_SECTION, "\n\n") : systemPrompt).trimEnd();
-	return `${body}\n\nCurrent date: ${date}\nCurrent working directory: ${section?.[1] ?? cwd}`;
+	// In a benchmark, vary just this label. pi, its tools and their access checks retain the real cwd.
+	const location = relativeCwd ? "." : section?.[1] ?? cwd;
+	return `${body}\n\nCurrent date: ${date}\nCurrent working directory: ${location}`;
 }
 
 export default function promptEnd(pi: ExtensionAPI) {
 	pi.on("before_agent_start", (event, ctx) => {
-		const systemPrompt = endPrompt(event.systemPrompt, ctx.cwd);
+		const systemPrompt = endPrompt(event.systemPrompt, ctx.cwd, today(), process.env.INHOUSE_BENCH_RELATIVE_CWD === "1");
 		return systemPrompt === event.systemPrompt ? undefined : { systemPrompt };
 	});
 }

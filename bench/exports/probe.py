@@ -9,6 +9,7 @@ def inspect_docx(path):
     from docx import Document
     doc = Document(path)
     result = {"headings": [p.text for p in doc.paragraphs if p.style.name.startswith("Heading ")],
+              "tables": len(doc.tables),
               "text": "\n".join(p.text for p in doc.paragraphs)}
     for i, table in enumerate(doc.tables[:10], 1):
         result[f"table:{i}"] = [[cell.text.strip() for cell in row.cells] for row in table.rows]
@@ -21,7 +22,12 @@ def inspect_xlsx(path):
     try:
         result = {"sheets": book.sheetnames}
         for sheet in book.worksheets[:10]:
-            for row in sheet.iter_rows(max_row=50, max_col=16):
+            for index, row in enumerate(sheet.iter_rows(max_row=50, max_col=16), 1):
+                if index == 1:
+                    header = [cell.value for cell in row]
+                    while header and header[-1] is None:
+                        header.pop()
+                    result[f"header:{sheet.title}"] = header
                 for cell in row:
                     if cell.value is None:
                         continue
@@ -42,8 +48,10 @@ def inspect_pptx(path):
     for i, slide in enumerate(slides, 1):
         text = [s.text.strip() for s in slide.shapes if s.has_text_frame and s.text.strip()]
         result[f"slide:{i}"] = "\n".join(text)
-        for j, shape in enumerate((s for s in slide.shapes if s.has_table), 1):
-            result[f"slide:{i}:table:{j}"] = [[cell.text.strip() for cell in row.cells] for row in shape.table.rows]
+        tables = [shape.table for shape in slide.shapes if shape.has_table]
+        result[f"slide:{i}:tables"] = len(tables)
+        for j, table in enumerate(tables, 1):
+            result[f"slide:{i}:table:{j}"] = [[cell.text.strip() for cell in row.cells] for row in table.rows]
     return result
 
 

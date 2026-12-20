@@ -1,43 +1,49 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { AppPlatform } from "../shared/types.ts";
-import { comparePassages, destinationLabel, fileName, locate, type Reference, references, savedFiles, type Source, toolPath } from "./evidence.ts";
-import { Modal } from "./modal.tsx";
-import { platformCopy } from "./platform.ts";
+import { useId, useLayoutEffect, useRef, useState } from "react";
+import { excerptLabel, fieldReference, fileName, locate, type Reference, references, sameFile, type Source, toolPath } from "./evidence.ts";
+import { AlertIcon, CalculatorIcon, CompareIcon, DisclosureIcon, DocumentIcon, GlobeIcon } from "./icons.tsx";
+import { Comparison } from "./source-view.tsx";
 import type { ToolItem } from "./state.ts";
-import { button, chip, cn, ghostButton, linkButton } from "./ui.ts";
+import { cn, ghostButton } from "./ui.ts";
 
 /** Only text nodes of sanitized Markdown become controls. The callback closes over a matched source,
  * never a filename or an index supplied by HTML. The original remains readable without JavaScript. */
 export function linkReferences(root: HTMLElement, sources: Source[], show: (reference: Reference) => void) {
 	const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-	const nodes: Text[] = [];
+	// Markdown may put a filename and its citation in different inline elements.
+	// Preserve the preceding context across those boundaries, including a table's column heading.
+	const nodes: { node: Text; prefix: string }[] = [];
+	let block: Element | null | undefined;
+	let prefix = "";
 	while (walker.nextNode()) {
 		const node = walker.currentNode;
-		if (node instanceof Text && !node.parentElement?.closest("a, button, pre")) nodes.push(node);
+		if (!(node instanceof Text)) continue;
+		const container = node.parentElement?.closest("p, li, td, th, h1, h2, h3, h4, h5, h6");
+		if (block !== container) {
+			block = container;
+			const column = block instanceof HTMLTableCellElement ? block.closest("table")?.tHead?.rows[0]?.cells[block.cellIndex] : undefined;
+			prefix = column && column !== block ? `${column.textContent} ` : "";
+		}
+		if (!node.parentElement?.closest("a, button, pre")) nodes.push({ node, prefix });
+		prefix = (prefix + node.data).slice(-160);
 	}
 	const cleanups: Array<() => void> = [];
-	for (const node of nodes) {
+	for (const { node, prefix } of nodes) {
 		const text = node.data;
 		const parts: Node[] = [];
 		let position = 0;
 		for (const match of text.matchAll(references)) {
 			const label = match[0];
-			const context = text.slice(Math.max(0, match.index - 120), match.index);
-			const block = node.parentElement?.closest("p,li,td,th");
-			let reference = locate(sources, label, context);
-			if (!reference && block) {
-				const column = block instanceof HTMLTableCellElement ? block.closest("table")?.tHead?.rows[0]?.cells[block.cellIndex] : undefined;
-				reference = locate(sources, label, column?.textContent ?? block.textContent ?? "");
-			}
-			if (!reference) continue;
-			const target = reference;
+			const context = (prefix + text.slice(Math.max(0, match.index - 160), match.index)).slice(-160);
+			const target = locate(sources, label, context);
+			if (!target) continue;
 			const control = document.createElement("button");
 			control.type = "button";
 			const sourceName = target.source.name;
-			const start = /^(:|#L)/i.test(label) && context.toLowerCase().endsWith(sourceName.toLowerCase()) ?
+			const start = /^(:|#L)/i.test(label) && text.slice(0, match.index).toLowerCase().endsWith(sourceName.toLowerCase()) ?
 				Math.max(position, match.index - sourceName.length) : match.index;
 			control.textContent = text.slice(start, match.index + label.length);
-			control.className = "text-accent underline underline-offset-2 hover:no-underline";
+			control.className = "inline max-w-full rounded-sm text-left text-accent underline decoration-accent/50 underline-offset-[3px] [overflow-wrap:anywhere] hover:bg-accent/10 hover:decoration-accent";
+			control.setAttribute("aria-haspopup", "dialog");
 			control.title = `Show passage in ${target.source.label ?? target.source.name}`;
 			control.dataset.testid = "reference";
 			control.onclick = () => show(target);
@@ -54,118 +60,140 @@ export function linkReferences(root: HTMLElement, sources: Source[], show: (refe
 	return () => { for (const cleanup of cleanups) cleanup(); };
 }
 
-function FileActions({ path, platform, original = false }: { path: string; platform: AppPlatform; original?: boolean }) {
-	const [error, setError] = useState(false);
-	const open = (reveal: boolean) => {
-		setError(false);
-		void window.desk.openFile(path, reveal).catch(() => setError(true));
-	};
+type Show = (ref: Reference) => void;
+
+function SourceButton({ source, show }: { source: Source; show: Show }) {
+	const row = source.rows[0];
+	if (!row) return null;
+	const label = source.label ?? source.name;
+	const ocr = source.rows.some((part) => part.ocr);
+	const location = excerptLabel(source);
 	return (
-		<div className="flex flex-wrap items-center gap-1 text-[0.85rem]">
-			<button type="button" className={linkButton} onClick={() => open(false)}>{original ? "Open original" : "Open"}</button>
-			<button type="button" className={ghostButton} title={`Show in ${platformCopy(platform).fileManager}`} onClick={() => open(true)}>Show in Folder</button>
-			{error && <span role="alert" className="w-full text-danger">This file is missing or no longer available here.</span>}
+		<button type="button" title={source.path} data-testid="source-passage" aria-haspopup="dialog" aria-label={`View excerpts from ${label}, ${location}${ocr ? ", OCR" : ""}${source.partial ? ", excerpts only" : ""}${source.warnings.length ? ", check extraction" : ""}`}
+			className="group col-span-1 flex min-h-14 min-w-0 items-center gap-3 rounded-xl border border-line/75 bg-surface/55 px-3 py-2.5 text-left only:col-span-full hover:border-accent/50 hover:bg-surface"
+			onClick={() => show({ source, row, overview: true })}>
+			<span className="grid size-8 shrink-0 place-items-center rounded-lg bg-sunken [&_svg]:size-[19px]">
+				{source.url ? <GlobeIcon /> : <DocumentIcon name={source.name} small />}
+			</span>
+			<span className="min-w-0 flex-1">
+				<span className="line-clamp-2 font-medium leading-snug text-fg [overflow-wrap:anywhere]">{label}</span>
+				<span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[0.82rem]">
+					<span className="truncate">{location}</span>
+					{source.partial && <span data-testid="source-partial">· Excerpts only</span>}
+					{ocr && <span className="shrink-0 rounded bg-accent/10 px-1 text-[0.69rem] font-semibold tracking-wide text-accent" title="Includes text recognized from a scan">OCR</span>}
+					{source.warnings.length > 0 && (
+						<span data-testid="extraction-warning" className="inline-flex items-center gap-1 text-warning" title={source.warnings.join("\n")}>
+							<AlertIcon /> Check extraction
+						</span>
+					)}
+				</span>
+			</span>
+			<span className="inline-flex group-hover:text-accent"><DisclosureIcon /></span>
+		</button>
+	);
+}
+
+function SourceValues({ source, limit, show }: { source: Source; limit: number; show: Show }) {
+	const name = source.label ?? source.name;
+	return (
+		<div data-testid="value-group">
+			<h4 className="sticky top-0 flex items-center gap-1.5 border-b border-line bg-sunken px-3 py-1.5 text-[0.84rem] font-medium text-fg" title={source.path}>
+				{source.url ? <GlobeIcon /> : <DocumentIcon name={source.name} small />}
+				<span className="truncate">{name}</span>
+			</h4>
+			<dl className="divide-y divide-line">
+				{source.fields.slice(0, limit).map((field) => {
+					const ref = fieldReference(source, field);
+					const position = field.sheet ? `${field.sheet}!${field.key}` : field.page ? `p. ${field.page}` : `L${field.line}`;
+					const label = `${name} · ${position}`;
+					return (
+						<div key={JSON.stringify(field)} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] items-baseline gap-x-4 px-3 py-1.5 [overflow-wrap:anywhere]">
+							<dt className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+								{!field.sheet && <span className="font-medium text-fg">{field.key}</span>}
+								{ref ? (
+									<button type="button" className={cn("rounded-sm text-left text-accent hover:underline", !field.sheet && "text-xs")} title={label} aria-haspopup="dialog"
+										aria-label={`View ${label}`} data-testid="value-source" onClick={() => show(ref)}>{position}</button>
+								) : <span className="text-xs" title={label}>{position}</span>}
+							</dt>
+							<dd className="text-right text-fg tabular-nums">{field.value}</dd>
+						</div>
+					);
+				})}
+			</dl>
 		</div>
 	);
 }
 
-export function GeneratedFiles(props: { tools: ToolItem[]; workspace: string; platform: AppPlatform }) {
-	const files = savedFiles(props.tools, props.workspace);
-	if (!files.length) return null;
+function Values({ sources, calculations, show }: { sources: Source[]; calculations: ToolItem[]; show: Show }) {
+	const [open, setOpen] = useState(false);
+	const [limit, setLimit] = useState(40);
+	const panel = useRef<HTMLDivElement>(null);
+	useLayoutEffect(() => {
+		if (open) panel.current?.scrollIntoView({ block: "nearest" });
+	}, [open]);
+	const count = sources.reduce((sum, source) => sum + source.fields.length, 0);
+	if (!count && !calculations.length) return null;
+	const groups = [];
+	let remaining = open ? limit : 0;
+	for (const source of sources) {
+		if (remaining <= 0) break;
+		if (!source.fields.length) continue;
+		groups.push(<SourceValues source={source} limit={remaining} show={show} key={source.path} />);
+		remaining -= source.fields.length;
+	}
+	const parts = [
+		count > 0 && `${count} extracted ${count === 1 ? "value" : "values"}`,
+		calculations.length > 0 && `${calculations.length} ${calculations.length === 1 ? "calculation" : "calculations"}`,
+	].filter(Boolean);
 	return (
-		<section className="divide-y divide-line rounded-xl border border-line bg-surface px-3" data-testid="generated-files" aria-label="Saved files">
-			{files.map(({ path, item }) => (
-				<div className="flex flex-wrap items-center justify-between gap-2 py-2.5" key={path}>
-					<div className="min-w-0 flex-1 basis-36">
-						<p className="font-medium [overflow-wrap:anywhere]" title={path}>{destinationLabel(path, props.workspace)}</p>
-						<p className="text-xs text-muted" title={item.verification}>
-							{item.verified ? "Saved and checked" : "Saved"}{item.verified && /\.xlsx$/i.test(path) && " · Formulas calculate on opening"}
-						</p>
-					</div>
-					<FileActions path={path} platform={props.platform} />
+		<div data-testid="work-record" ref={panel} className="scroll-mb-8">
+			<button type="button" aria-expanded={open} className={cn(ghostButton, "-ml-2 inline-flex min-h-8 items-center gap-2 text-left text-[0.85rem]")}
+				onClick={() => setOpen(!open)}>
+				{calculations.length > 0 && <CalculatorIcon />}
+				{parts.join(" · ")} <DisclosureIcon open={open} />
+			</button>
+			{open && (
+				<div className="mt-1 max-h-[min(21rem,42vh)] divide-y divide-line overflow-auto rounded-xl border border-line bg-surface">
+					{calculations.map((step) => (
+						<div className="flex flex-wrap items-baseline justify-between gap-x-4 px-3 py-2 font-mono text-[0.86rem]" key={step.id} data-testid="calculation">
+							<span className="min-w-0 text-fg [overflow-wrap:anywhere]">{String(step.args.expression ?? "Calculation")}</span>
+							<span className="min-w-0 font-semibold text-accent tabular-nums [overflow-wrap:anywhere]">= {step.calculation}</span>
+						</div>
+					))}
+					{groups}
+					{count > limit && <button type="button" className={cn(ghostButton, "w-full !rounded-none py-2")} onClick={() => setLimit(limit + 40)}>Show more values</button>}
 				</div>
-			))}
-		</section>
-	);
-}
-
-/** A recorded source, with the line, page or cell the user selected brought into view. */
-export function SourceModal({ reference, platform, close }: { reference: Reference; platform: AppPlatform; close(): void }) {
-	const { source, row, cell } = reference;
-	const index = source.rows.indexOf(row);
-	const [start, setStart] = useState(Math.max(0, index - 40));
-	const end = Math.min(start + 150, source.rows.length);
-	const target = useRef<HTMLDivElement>(null);
-	useLayoutEffect(() => { target.current?.scrollIntoView({ block: "center" }); }, []);
-	const description = row.page ? `Page ${row.page}${row.ocr ? " · OCR" : ""}` : row.sheet ? `${row.sheet}${cell ? `!${cell}` : ""}` : `Line ${row.line}`;
-	return (
-		<Modal titleId="source-title" testId="source-view" className="max-w-[800px]" onDismiss={close}>
-			<div className="flex items-start justify-between gap-4">
-				<div className="min-w-0">
-					<h2 id="source-title" className="truncate font-semibold" title={source.path}>{source.label ?? source.name} · {description}</h2>
-					<p className="text-sm text-muted">Text read during this reply. The original may have changed.</p>
-				</div>
-				<button type="button" className={button} onClick={close}>Close</button>
-			</div>
-			{source.warnings.map((warning) => <p key={warning} className="mt-2 text-sm text-muted">{warning}</p>)}
-			<div className="my-4 max-h-[48vh] overflow-auto rounded-lg bg-sunken py-2 font-mono text-sm">
-				{start > 0 && <button type="button" className={ghostButton} onClick={() => setStart(Math.max(0, start - 140))}>Earlier lines</button>}
-				{source.rows.slice(start, end).map((part) => (
-					<div key={JSON.stringify(part)} ref={part === row ? target : undefined}
-						className={cn("flex gap-3 px-3 py-0.5", part === row && "bg-accent/15 font-semibold")} data-highlighted={part === row}>
-						<span className="w-12 shrink-0 text-right text-muted">{part.line}</span>
-						<span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{part.text}</span>
-					</div>
-				))}
-				{end < source.rows.length && <button type="button" className={ghostButton} onClick={() => setStart(end - 10)}>Later lines</button>}
-			</div>
-			<FileActions path={source.path} platform={platform} original />
-		</Modal>
-	);
-}
-
-function Comparison({ sources, close }: { sources: Source[]; close(): void }) {
-	const [first, setFirst] = useState(0);
-	const [second, setSecond] = useState(1);
-	const left = sources[first];
-	const right = sources[second];
-	const diff = useMemo(() => left && right && left !== right ? comparePassages(left, right) : undefined, [left, right]);
-	const select = (label: string, value: number, choose: (n: number) => void) => (
-		<label className="min-w-0 flex-1 text-sm text-muted">{label}
-			<select className="mt-1 w-full rounded-md border border-line bg-bg p-2 text-fg" value={value} onChange={(event) => choose(Number(event.target.value))}>
-				{sources.map((source, index) => <option key={source.path} value={index}>{source.label ?? source.name}</option>)}
-			</select>
-		</label>
-	);
-	return (
-		<Modal titleId="compare-title" testId="comparison" className="max-w-[860px]" onDismiss={close}>
-			<div className="flex items-center justify-between">
-				<h2 id="compare-title" className="text-lg font-semibold">Compare extracted text</h2>
-				<button type="button" className={button} onClick={close}>Close</button>
-			</div>
-			<div className="my-3 flex gap-3">{select("Original", first, setFirst)}{select("Revised", second, setSecond)}</div>
-			<p className="mb-3 text-sm text-muted">
-				Only passages read in this reply are compared. Blank lines and page headings are skipped.
-				{diff?.capped && " Showing the first 500 lines of each excerpt."}
-			</p>
-			{!diff ? <p>Select two different files.</p> : (
-				<>
-					<p className="mb-2 text-sm">{diff.changes.filter((r) => r.kind === "remove").length} removed · {diff.changes.filter((r) => r.kind === "add").length} added</p>
-					<div className="max-h-[50vh] overflow-auto rounded-lg border border-line text-sm">
-						{diff.changes.map(({ left, right, kind }) => (
-							<div key={JSON.stringify([left, right])} data-change={kind}
-								className={cn("flex gap-3 px-3 py-1.5", kind === "add" && "bg-accent/15", kind === "remove" && "bg-danger/10")}>
-								<span className="w-20 shrink-0 font-mono text-xs text-muted">{left?.line ?? "–"} / {right?.line ?? "–"}</span>
-								<span className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-									{kind === "add" ? <ins className="text-accent no-underline">+ {right?.text}</ins> :
-										kind === "remove" ? <del className="text-danger">− {left?.text}</del> : left?.text}
-								</span>
-							</div>
-						))}
-					</div>
-				</>
 			)}
-		</Modal>
+		</div>
+	);
+}
+
+const previewCount = 4;
+
+function SourceCards({ sources, show }: { sources: Source[]; show: Show }) {
+	const [all, setAll] = useState(false);
+	const grid = useRef<HTMLDivElement>(null);
+	const id = useId();
+	const more = sources.length - previewCount;
+	useLayoutEffect(() => {
+		// The new cards appear before the disclosure. Put keyboard users at the first one.
+		if (!all) return;
+		const first = grid.current?.children.item(previewCount);
+		if (first instanceof HTMLButtonElement) first.focus();
+	}, [all]);
+	return (
+		<>
+			<div id={id} ref={grid} className="grid min-w-0 grid-cols-1 gap-2 @min-[480px]/evidence:grid-cols-2">
+				{(all ? sources : sources.slice(0, previewCount)).map((source) => <SourceButton source={source} key={source.path} show={show} />)}
+			</div>
+			{more > 0 && (
+				<button type="button" aria-expanded={all} aria-controls={id} data-testid="toggle-sources"
+					className={cn(ghostButton, "-ml-2 inline-flex items-center gap-1.5 self-start text-[0.85rem]")} onClick={() => setAll(!all)}>
+					{all ? "Show fewer sources" : `Show ${more} more ${more === 1 ? "source" : "sources"}`}
+					<span className={cn("inline-flex", all && "rotate-180")}><DisclosureIcon open /></span>
+				</button>
+			)}
+		</>
 	);
 }
 
@@ -175,63 +203,50 @@ export function TurnEvidence(props: {
 	attachments: string[];
 	workspace: string;
 	working: boolean;
-	show(ref: Reference): void;
+	show: Show;
 }) {
-	const { tools, attachments, workspace, working } = props;
+	const { tools, attachments, workspace, working, show } = props;
 	const [compare, setCompare] = useState(false);
 	const sources = props.sources.filter((source) => source.rows.length);
 	const read = tools.filter((step) => step.name === "read");
-	const failed = tools.filter((step) => (working || (step.name !== "write" && step.name !== "delete")) &&
-		(step.status === "error" || step.status === "interrupted"));
+	const unread = attachments.filter((file) => !read.some((step) => step.status === "done" && sameFile(toolPath(step, workspace), file, workspace)));
+	if (working) {
+		return attachments.length > 0 ? (
+			<p role="status" className="text-sm text-muted" data-testid="task-progress">
+				{attachments.length - unread.length} of {attachments.length} {attachments.length === 1 ? "attachment" : "attachments"} opened
+			</p>
+		) : null;
+	}
 	const calculations = tools.filter((step) => step.calculation !== undefined);
-	const fields = sources.flatMap((source) => source.fields.map((field) => ({ source, field })));
-	const unread = attachments.filter((file) => !read.some((step) => step.status === "done" && toolPath(step, workspace) === file));
-	const notes = [...new Set(read.filter((step) => step.warning).map((step) => `${fileName(toolPath(step, workspace))} · ${step.warning}`))];
-	const finished = tools.filter((step) => step.status === "done").length;
-	if (working) return tools.length > 1 || attachments.length > 0 ? (
-		<p role="status" className="text-sm text-muted" data-testid="task-progress">
-			{finished} steps completed{failed.length > 0 && ` · ${failed.length} unsuccessful`}
-			{attachments.length > 0 && ` · ${attachments.length - unread.length} of ${attachments.length} attachments opened`}
-		</p>
-	) : null;
-	if (!sources.length && !failed.length && !unread.length && !calculations.length && !notes.length) return null;
+	const notes = props.sources.filter((source) => !source.rows.length && source.warnings.length)
+		.map((source) => `${source.label ?? source.name} · ${source.warnings[0]}`);
+	if (unread.length) notes.unshift(`No successful read recorded for ${unread.map(fileName).join(", ")}.`);
+	if (!sources.length && !calculations.length && !notes.length) return null;
 	return (
-		<div className="flex min-w-0 flex-col gap-1.5 text-[0.85rem] text-muted" data-testid="evidence">
-			{failed.length > 0 && <p>{failed.length} {failed.length === 1 ? "step was" : "steps were"} unsuccessful or interrupted. Check the steps above.</p>}
-			{unread.length > 0 && <p className="[overflow-wrap:anywhere]">No successful read recorded for {unread.map(fileName).join(", ")}.</p>}
-			{notes.map((note) => <p key={note} className="[overflow-wrap:anywhere]" data-testid="extraction-warning">{note}</p>)}
+		<section aria-label="Sources and calculations" className="@container/evidence mt-1.5 flex min-w-0 flex-col gap-2 text-sm text-muted" data-testid="evidence">
 			{sources.length > 0 && (
-				<div className="flex flex-wrap items-center gap-1.5">
-					<span>Sources</span>
-					{sources.map((source) => {
-						const row = source.rows[0];
-						if (!row) return null;
-						return (
-							<button type="button" key={source.path} className={cn(chip, "hover:text-fg")} title={source.path}
-								data-testid="source-passage" onClick={() => props.show({ source, row })}>
-								<span className="truncate">{source.label ?? source.name}</span>
-								{source.rows.some((item) => item.ocr) && <span className="shrink-0 text-xs">OCR</span>}
+				<>
+					<div className="flex min-h-6 items-center gap-2">
+						<h3 className="inline-flex items-center gap-2 text-[0.9rem] font-semibold text-fg">
+							{sources.length === 1 ? "Source" : <>Sources <span className="rounded-md bg-hover px-1.5 text-xs font-medium text-muted tabular-nums">{sources.length}</span></>}
+						</h3>
+						{sources.length >= 2 && (
+							<button type="button" className={cn(ghostButton, "ml-auto inline-flex min-h-7 items-center gap-1.5 text-[0.85rem] font-medium")} aria-haspopup="dialog" data-testid="compare-sources" onClick={() => setCompare(true)}>
+								<CompareIcon /> Compare text
 							</button>
-						);
-					})}
-					{sources.length >= 2 && <button type="button" className={ghostButton} data-testid="compare-sources" onClick={() => setCompare(true)}>Compare text</button>}
-				</div>
-			)}
-			{(fields.length > 0 || calculations.length > 0) && (
-				<details data-testid="work-record">
-					<summary className="cursor-pointer hover:text-fg">Extracted values and calculations</summary>
-					<div className="mt-2 max-h-48 overflow-auto rounded-lg bg-sunken p-2">
-						{fields.map(({ source, field }) => (
-							<div key={`${source.path}/${field.sheet}/${field.page}/${field.line}/${field.key}/${field.value}`} className="flex flex-wrap gap-x-3 px-1 py-0.5">
-								<span>{source.label ?? source.name} · {field.sheet ? `${field.sheet}!` : field.page ? `p. ${field.page} · ` : `L${field.line} · `}{field.key}</span>
-								<span className="text-fg [overflow-wrap:anywhere]">{field.value}</span>
-							</div>
-						))}
-						{calculations.map((step) => <p className="px-1 text-fg [overflow-wrap:anywhere]" key={step.id}>{String(step.args.expression)} = {step.calculation}</p>)}
+						)}
 					</div>
-				</details>
+					<SourceCards sources={sources} show={show} />
+				</>
 			)}
+			{notes.map((note) => (
+				<div key={note} className="flex items-start gap-2 text-[0.85rem] text-warning" data-testid="extraction-warning">
+					<span className="mt-0.5"><AlertIcon /></span>
+					<p className="min-w-0 [overflow-wrap:anywhere]">{note}</p>
+				</div>
+			))}
+			<Values sources={sources} calculations={calculations} show={show} />
 			{compare && <Comparison sources={sources} close={() => setCompare(false)} />}
-		</div>
+		</section>
 	);
 }

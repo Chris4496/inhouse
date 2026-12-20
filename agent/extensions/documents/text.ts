@@ -1,144 +1,158 @@
 import { createReadStream } from "node:fs";
-import { type AgentToolResult, type ReadToolDetails, type ReadToolInput, truncateHead } from "@earendil-works/pi-coding-agent";
+import type { AgentToolResult, ExtensionToolContext, ReadToolDetails } from "@earendil-works/pi-coding-agent";
 
-export type ReadInput = ReadToolInput & { query?: string; all?: boolean; page?: number };
-export const READ_MAX_LINES = 200;
-const READ_MAX_BYTES = 8 * 1024;
-const READ_ALL_MAX_BYTES = 128 * 1024;
-const PASSAGE_LINES = 12;
-const LONG_LINE_CHARS = 1024 * 1024;
-
-/** Cuts a string to at most maxBytes of UTF-8 without splitting a character. */
-function truncateStartToBytes(value: string, maxBytes: number): string {
-	const buffer = Buffer.from(value, "utf-8");
-	if (buffer.length <= maxBytes) return value;
-
-	let end = maxBytes;
-	while (end > 0 && ((buffer[end] ?? 0) & 0xc0) === 0x80) {
-		end--;
-	}
-	return buffer.subarray(0, end).toString("utf-8");
+export interface ReadCursor {
+	line: number;
+	char: number;
+	part?: number;
 }
 
-const normalize = (text: string) => text.normalize("NFKC").toLowerCase();
+export interface ReadInput {
+	cursor?: ReadCursor;
+	next?: ReadCursor;
+	path: string;
+	query?: string;
+	budget: number;
+}
 
-/** Collect just the lines for one model request, keeping the line numbers in the original source. */
-function collector({ offset = 1, limit, query: rawQuery, all }: ReadInput, source?: string) {
-	if (!Number.isInteger(offset) || offset < 1) throw new Error("offset must be a positive integer");
-	if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) throw new Error("limit must be a positive integer");
-	const query = rawQuery?.trim();
-	if (rawQuery !== undefined && !query) throw new Error("query must contain a heading or keyword");
-	const needle = query && normalize(query);
-	const origin = source ? `Source: ${truncateStartToBytes(source, 500)}\n` : "";
-	const limitWasCapped = limit !== undefined && limit > READ_MAX_LINES;
-	const count = limit !== undefined ? Math.min(limit, READ_MAX_LINES) : query ? PASSAGE_LINES : Infinity;
-	const selectedLines: string[] = [];
-	let totalFileLines = 0;
-	let startLineDisplay = 0;
+const LONG_LINE_CHARS = 1024 * 1024;
+
+// At an estimated two UTF-8 bytes per token, target half of the remaining
+// context. The byte cap is conservative when the provider has no token count.
+export function readBudget(ctx: ExtensionToolContext) {
+	const usage = ctx.getContextUsage?.();
+	const available = usage?.tokens != null ? usage.contextWindow - usage.tokens : Math.min(usage?.contextWindow ?? ctx.model?.contextWindow ?? 8192, 8192);
+	return Math.max(512, Math.min(128 * 1024, available - 512));
+}
+
+function clip(value: string, maxBytes: number) {
+	const bytes = Buffer.from(value);
+	if (bytes.length <= maxBytes) return value;
+	let end = maxBytes;
+	while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
+	return bytes.subarray(0, end).toString();
+}
+
+export const normalizeQuery = (text: string) => text.normalize("NFKC").toLowerCase();
+
+// Compatibility characters can expand during search. Locate the hit in the
+// original text before clipping a wide row, so the returned evidence is literal.
+function originalPosition(text: string, match: number) {
+	if (!match || normalizeQuery(text.slice(0, match)).length === match) return match;
+	let low = 0;
+	let high = text.length;
+	while (low < high) {
+		const mid = Math.floor((low + high) / 2);
+		if (normalizeQuery(text.slice(0, mid)).length < match) low = mid + 1;
+		else high = mid;
+	}
+	return low;
+}
+
+/** Scan to EOF for accurate totals, retaining only the next contiguous window.
+ * Search windows include nearby context, but only hits advance the match count. */
+function collector(input: ReadInput, source: string) {
+	const { cursor, budget } = input;
+	const query = input.query?.trim();
+	if (input.query !== undefined && !query) throw new Error("Enter a keyword or omit query.");
+	const needle = query && normalizeQuery(query);
+	const page = needle && /^page\s+(\d+)$/.exec(needle)?.[1];
+	const limit = query ? Math.min(8192, budget) : budget;
+	let pdfPage: string | undefined;
 	let heading = "";
-	let bytes = 0;
+	let until = 0;
+	let lineNumber = 0;
+	let matches = 0;
+	let previousMatches = 0;
+	let shownMatches = 0;
+	let first = 0;
+	let last = 0;
+	let output = "";
+	let used = 0;
+	let oversized = false;
 	let clipped = false;
+	let next: ReadCursor | undefined;
 
-	function line(text: string, oversized = false) {
-		totalFileLines++;
-		if (selectedLines.length >= count || bytes > READ_ALL_MAX_BYTES) return;
-		if (!startLineDisplay) {
-			if (query || offset > 1) {
-				const match = /^\s{0,3}#{1,6}\s+(.+)$/.exec(text);
-				if (match?.[1]) heading = `Heading (line ${totalFileLines}): ${truncateStartToBytes(match[1], 240)}\n`;
-			}
-			if (totalFileLines < offset) return;
-			if (oversized) clipped = true;
-			if (needle && !normalize(text).includes(needle)) return;
-			startLineDisplay = totalFileLines;
+	function line(text: string, tooLong = false) {
+		lineNumber++;
+		oversized ||= tooLong;
+		if (!needle && next) return;
+		const title = /^\s{0,3}#{1,6}\s+(.+)$/.exec(text)?.[1];
+		const pageTitle = /^Page (\d+)(?: \(OCR\))?$/.exec(title ?? "")?.[1];
+		if (pageTitle) pdfPage = pageTitle;
+		const boundary = title && (!pdfPage || pageTitle);
+		if (boundary) {
+			heading = `Heading (line ${lineNumber}): ${clip(title, 180)}`;
+			until = 0;
 		}
-		if (oversized) clipped = true;
-		selectedLines.push(text);
-		bytes += Buffer.byteLength(text, "utf8") + 2;
+		const inPage = page && pdfPage;
+		const match = needle && !inPage ? normalizeQuery(text).indexOf(needle) : -1;
+		const hit = inPage ? pdfPage === page : match >= 0;
+		if (hit) matches++;
+		if (next) return;
+		if (cursor && lineNumber < cursor.line) {
+			if (hit) previousMatches++;
+			return;
+		}
+		if (hit && !inPage) until = lineNumber + 11;
+		if (needle && !hit && lineNumber > until) return;
+
+		const char = cursor?.line === lineNumber ? cursor.char : 0;
+		const lead = last + 1 !== lineNumber && !boundary && heading ? `${heading}\n\n` : "";
+		const prefix = `${lead}${lineNumber}│`;
+		let row = `${prefix}${text.slice(char)}\n`;
+		if (used + Buffer.byteLength(row) > limit) {
+			// Keep ordinary lines intact. Optional context must never displace a hit.
+			if (output) {
+				if (!needle || hit) next = { line: lineNumber, char: 0 };
+				else until = 0;
+				return;
+			}
+			const room = limit - Buffer.byteLength(prefix) - 32;
+			if (match >= 0) {
+				// Center a wide matching row on the hit, even far into a spreadsheet.
+				let start = Math.max(0, originalPosition(text, match) - Math.floor(room / 8));
+				if (start && /[\uDC00-\uDFFF]/.test(text[start] ?? "")) start--;
+				const excerpt = clip(text.slice(start), room);
+				row = `${prefix}${start ? "… " : ""}${excerpt}… [line truncated]\n`;
+				clipped = true;
+			} else {
+				const fragment = clip(text.slice(char), room);
+				row = `${prefix}${fragment}\n`;
+				next = { line: lineNumber, char: char + fragment.length, part: (cursor?.part ?? 1) + 1 };
+			}
+		}
+		first ||= lineNumber;
+		last = lineNumber;
+		if (hit) shownMatches++;
+		output += row;
+		used += Buffer.byteLength(row);
 	}
 
 	function finish(): AgentToolResult<ReadToolDetails | undefined> {
-		if (offset > totalFileLines) throw new Error(`Offset ${offset} is beyond end of file (${totalFileLines} lines total)`);
-		const warning = "A line exceeds one million characters. Only its beginning was inspected. Split the source into shorter lines.";
-		const result = startLineDisplay ? format() : {
-			content: [{ type: "text" as const, text: `${origin}No matching line for ${JSON.stringify(query)}.` }],
-			details: undefined,
+		input.next = next;
+		const warnings = [];
+		if (oversized) warnings.push("A line exceeds one million characters. Only its beginning was inspected.");
+		if (clipped) warnings.push("Part of a long line was omitted.");
+		const warning = warnings.join(" ");
+		const header = warning ? `[Extraction note: ${warning}]\n` : "";
+		const origin = `Source: ${clip(source, 500)}\n`;
+		const more = next ? " Repeat this read for more." : cursor ? " End of results." : "";
+		const fragment = cursor?.part || next?.part ? ` Line ${first}, part ${cursor?.part ?? 1}${next?.part ? " continues" : " ends"}.` : "";
+		const note = query
+			? `[Excerpts only: Matching lines ${previousMatches + 1}-${previousMatches + shownMatches} of ${matches}.${fragment}${more}]`
+			: `[Showing lines ${first}-${last} of ${lineNumber}.${fragment}${more}]`;
+		const body = output ? `${output.startsWith("Heading (") ? "" : "\n"}${output}\n${note}`
+			: `No matching line for ${JSON.stringify(query)}.`;
+		return {
+			content: [{ type: "text", text: header + origin + body }],
+			details: warning ? { warning } as ReadToolDetails : undefined,
 		};
-		if (clipped) {
-			result.content.unshift({ type: "text", text: `[Extraction note: ${warning}]\n` });
-			result.details = { ...result.details, warning } as ReadToolDetails;
-		}
-		return result;
 	}
 	return { line, finish };
-
-	function format(): AgentToolResult<ReadToolDetails | undefined> {
-		const numberedContent = selectedLines.map((line, index) => `${startLineDisplay + index}│${line}`).join("\n");
-		if (all) {
-			if (Buffer.byteLength(numberedContent, "utf-8") <= READ_ALL_MAX_BYTES) {
-				return {
-					content: [{ type: "text", text: `${origin}${origin ? "\n" : ""}${numberedContent}\n\n[Showing lines 1-${totalFileLines} of ${totalFileLines}.]` }],
-					details: undefined,
-				};
-			}
-			let allTruncation = truncateHead(numberedContent, { maxLines: Number.MAX_SAFE_INTEGER, maxBytes: READ_ALL_MAX_BYTES });
-			let displayed = allTruncation.content;
-			if (allTruncation.firstLineExceedsLimit) {
-				const prefix = "1│";
-				const marker = "… [line truncated]";
-				const available = Math.max(0, READ_ALL_MAX_BYTES - Buffer.byteLength(prefix + marker, "utf-8"));
-				displayed = `${prefix}${truncateStartToBytes(selectedLines[0] ?? "", available)}${marker}`;
-				allTruncation = {
-					...allTruncation,
-					content: displayed,
-					outputLines: 1,
-					outputBytes: Buffer.byteLength(displayed, "utf-8"),
-				};
-			}
-			const endLine = allTruncation.outputLines;
-			return {
-				content: [
-					{
-						type: "text",
-						text: `${origin}${origin ? "\n" : ""}${displayed}\n\n[Truncated at ${READ_ALL_MAX_BYTES / 1024}KB to fit context. Showing lines 1-${endLine} of ${totalFileLines}. Use query to search or offset=${endLine + 1} to continue.]`,
-					},
-				],
-				details: { truncation: allTruncation },
-			};
-		}
-		let truncation = truncateHead(numberedContent, { maxLines: READ_MAX_LINES, maxBytes: READ_MAX_BYTES });
-		let displayedContent = truncation.content;
-		if (truncation.firstLineExceedsLimit) {
-			// The first line alone is over the limit: show as much of it as fits.
-			const prefix = `${startLineDisplay}│`;
-			const marker = "… [line truncated]";
-			const availableBytes = Math.max(0, READ_MAX_BYTES - Buffer.byteLength(prefix + marker, "utf-8"));
-			displayedContent = `${prefix}${truncateStartToBytes(selectedLines[0] ?? "", availableBytes)}${marker}`;
-			truncation = {
-				...truncation,
-				content: displayedContent,
-				outputLines: 1,
-				outputBytes: Buffer.byteLength(displayedContent, "utf-8"),
-			};
-		}
-
-		const endLineDisplay = startLineDisplay + truncation.outputLines - 1;
-		const notices: string[] = [];
-		if (limitWasCapped) notices.push(`limit capped at ${READ_MAX_LINES} lines.`);
-		if (truncation.firstLineExceedsLimit) notices.push(`Line ${startLineDisplay} was truncated.`);
-		let rangeNotice = `Showing lines ${startLineDisplay}-${endLineDisplay} of ${totalFileLines}.`;
-		if (endLineDisplay < totalFileLines) rangeNotice += ` ${query ? "Omit query and use" : "Use"} offset=${endLineDisplay + 1} to continue.`;
-		if (query && startLineDisplay < totalFileLines) rangeNotice += ` To find the next match, keep query and use offset=${startLineDisplay + 1}.`;
-		notices.push(rangeNotice);
-
-		return {
-			content: [{ type: "text", text: `${origin}${heading}${origin || heading ? "\n" : ""}${displayedContent}\n\n[${notices.join(" ")}]` }],
-			details: truncation.truncated ? { truncation } : undefined,
-		};
-	}
 }
 
-export function readTextWindow(text: string, params: ReadInput, source?: string) {
+export function readTextWindow(text: string, params: ReadInput, source: string) {
 	const lines = collector(params, source);
 	let from = 0;
 	for (;;) {

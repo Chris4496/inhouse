@@ -30,7 +30,7 @@ export function Modal(props: {
 			aria-labelledby={props.titleId}
 			aria-describedby={props.descriptionId}
 			data-testid={props.testId}
-			className={cn("no-drag m-auto max-h-[88vh] w-[calc(100%-3rem)] animate-[fade-in_0.15s_ease-out] overflow-auto rounded-2xl border border-line bg-surface p-6 text-fg shadow-card backdrop:bg-bg/80", props.className)}
+			className={cn("no-drag m-auto max-h-[88vh] w-[calc(100%-3rem)] motion-safe:animate-[fade-in_0.15s_ease-out] overflow-auto rounded-2xl border border-line bg-surface p-6 text-fg shadow-card backdrop:bg-bg/80", props.className)}
 			onCancel={(event) => { event.preventDefault(); props.onDismiss(); }}
 			onPointerDown={(event) => {
 				if (event.target !== event.currentTarget) return;

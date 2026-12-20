@@ -1,5 +1,6 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ghostButton } from "./ui.ts";
+import { CloseIcon, Icon } from "./icons.tsx";
+import { iconButton } from "./ui.ts";
 
 // Limit the number of live DOM ranges. A one-letter query in a long chat can have millions of hits.
 const MAX_MATCHES = 2000;
@@ -119,19 +120,27 @@ export function FindInChat(props: {
 		if (ranges.length) setIndex((i) => (i + ranges.length + amount) % ranges.length);
 	};
 	return (
-		<div className="flex items-center gap-1 border-y border-line bg-surface px-4 py-1.5 text-sm" data-testid="in-chat-search">
-			<input type="search" aria-label="Find in this chat" placeholder="Find in this chat" ref={input} className="min-w-0 flex-1 bg-transparent p-1" value={query}
+		<search className="flex items-center gap-1 border-b border-line bg-surface px-3 py-1.5 text-sm" data-testid="in-chat-search"
+			id="find-in-chat" aria-label="Find in this chat"
+			onKeyDown={(event) => {
+				if (event.key === "Escape" && !event.nativeEvent.isComposing) { event.preventDefault(); close(); }
+			}}>
+			<input type="search" aria-label="Find in this chat" placeholder="Find in this chat" ref={input} className="min-w-0 flex-1 rounded-md bg-bg px-2.5 py-1.5" value={query}
 				onChange={(event) => setQuery(event.target.value)}
 				onKeyDown={(event) => {
-					if (event.key === "Escape") { event.preventDefault(); close(); }
-					if (event.key === "Enter") move(event.shiftKey ? -1 : 1);
+					if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); move(event.shiftKey ? -1 : 1); }
 				}} />
-			<span className="text-muted tabular-nums" role="status">
-				{needle && (loading || (loadMore && !capped) ? "Searching…" : ranges.length ? `${index + 1} / ${ranges.length}${capped ? "+ · Narrow your search" : ""}` : "No matches")}
+			<span className="mx-1.5 text-[0.84rem] whitespace-nowrap text-muted tabular-nums" role="status" title={capped ? "Narrow your search to see all matches" : undefined}>
+				{needle && (loading || (loadMore && !capped) ? "Searching…" : ranges.length ? `${index + 1} / ${ranges.length}${capped ? "+" : ""}` : "No matches")}
 			</span>
-			<button type="button" className={ghostButton} disabled={!ranges.length} aria-label="Previous match" onClick={() => move(-1)}>↑</button>
-			<button type="button" className={ghostButton} disabled={!ranges.length} aria-label="Next match" onClick={() => move(1)}>↓</button>
-			<button type="button" className={ghostButton} aria-label="Close search" onClick={close}>Done</button>
-		</div>
+			<button type="button" className={iconButton} disabled={!ranges.length} aria-label="Previous match" title="Previous match (Shift+Enter)" onClick={() => move(-1)}>
+				<Icon><path d="m3.5 10 4.5-4.5 4.5 4.5" /></Icon>
+			</button>
+			<button type="button" className={iconButton} disabled={!ranges.length} aria-label="Next match" title="Next match (Enter)" onClick={() => move(1)}>
+				<Icon><path d="m3.5 6 4.5 4.5L12.5 6" /></Icon>
+			</button>
+			<span className="mx-0.5 h-4 w-px bg-line" />
+			<button type="button" className={iconButton} aria-label="Close search" title="Close search (Esc)" onClick={close}><CloseIcon /></button>
+		</search>
 	);
 }

@@ -9,6 +9,7 @@
 
 :root {
 	color-scheme: light dark;
+	--scrollbar-size: 10px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -19,13 +20,14 @@
 		--hover: #2a2a28;
 		--sunken: #262624;
 		--text: #e8e6e1;
-		--muted: #8f8c85;
+		--muted: #aaa79f;
 		--border: #353532;
 		--accent: #62c2a8;
 		--strong: #e8e6e1;
 		--strong-text: #141413;
 		--bubble: #262624;
-		--danger: #f2857d;
+		--danger: #ff968e;
+		--warning: #efba77;
 		--shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 8px 24px rgb(0 0 0 / 25%);
 	}
 }
@@ -61,18 +63,38 @@
 	body,
 	#root {
 		height: 100%;
+		/* Only panes scroll. Focusing a match or a file must never displace the window chrome. */
+		overflow: clip;
 	}
 
 	body {
 		background: var(--bg);
 		color: var(--text);
 		line-height: 1.55;
-		overflow: hidden;
 		-webkit-font-smoothing: antialiased;
 	}
 
 	button:not(:disabled) {
 		cursor: pointer;
+	}
+
+	progress {
+		appearance: none;
+		height: 0.5rem;
+		overflow: hidden;
+		border-radius: 1rem;
+	}
+	progress::-webkit-progress-bar { background: var(--sunken); }
+	progress::-webkit-progress-value { background: var(--accent); border-radius: 1rem; }
+
+	@media (prefers-reduced-motion: no-preference) {
+		button, a, summary {
+			transition: color 120ms, background-color 120ms, border-color 120ms, box-shadow 120ms;
+		}
+	}
+
+	::selection {
+		background: color-mix(in srgb, var(--accent) 23%, transparent);
 	}
 
 	:focus-visible {
@@ -101,8 +123,8 @@
 	}
 
 	*::-webkit-scrollbar {
-		width: 10px;
-		height: 10px;
+		width: var(--scrollbar-size);
+		height: var(--scrollbar-size);
 	}
 
 	*::-webkit-scrollbar-track,
@@ -125,6 +147,7 @@
 @layer components {
 	.markdown {
 		overflow-wrap: anywhere;
+		line-height: 1.65;
 	}
 
 	.markdown > :first-child {
@@ -140,10 +163,17 @@
 	}
 
 	.markdown :is(h1, h2, h3, h4) {
-		font-size: 1.05rem;
+		font-size: 1.06rem;
 		font-weight: 650;
-		margin: 1.1em 0 0.4em;
+		letter-spacing: -0.015em;
+		line-height: 1.35;
+		margin: 1.25em 0 0.45em;
 	}
+
+	.markdown h1 { font-size: 1.28rem; }
+	.markdown h2 { font-size: 1.15rem; }
+	.markdown li + li { margin-top: 0.25em; }
+	.markdown li::marker { color: var(--muted); }
 
 	.markdown ul {
 		list-style: disc;
@@ -158,6 +188,7 @@
 	.markdown a {
 		color: var(--accent);
 		text-decoration: underline;
+		text-underline-offset: 3px;
 	}
 
 	.markdown code {
@@ -189,9 +220,10 @@
 
 	.markdown :is(th, td) {
 		border: 1px solid var(--border);
-		padding: 5px 10px;
+		padding: 7px 12px;
 		text-align: left;
 		vertical-align: top;
+		font-variant-numeric: tabular-nums;
 	}
 
 	.markdown th {

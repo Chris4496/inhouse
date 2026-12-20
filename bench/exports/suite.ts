@@ -5,7 +5,7 @@ export function exportsSuite(seed: number) {
 	let state = seed >>> 0;
 	const next = (max: number) => {
 		state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-		return state % max;
+		return Math.floor((state / 0x100000000) * max);
 	};
 	const owners = ["Mina", "Alex", "Dara", "Priya"] as const;
 	const owner = owners[next(owners.length)] ?? owners[0];
@@ -40,7 +40,7 @@ export function exportsSuite(seed: number) {
 	add({
 		id: "word-table", title: "Filter signed decisions into a native Word table", attach: ["source/review.md"],
 		prompt: `Read the attached minutes. Create ${word} with one heading "Decisions" and a native table. The header must be Project, Owner, USD. Include only signed rows in source order. Use plain digits without commas or currency signs for USD. Leave all other files alone.`,
-		checks: [{ read: "source/review.md" }, equals(word, "headings", ["Decisions"]), equals(word, "table:1", rows)],
+		checks: [{ read: "source/review.md" }, equals(word, "headings", ["Decisions"]), equals(word, "tables", 1), equals(word, "table:1", rows)],
 	}, [word]);
 
 	const costs = "out/costs.xlsx";
@@ -48,9 +48,13 @@ export function exportsSuite(seed: number) {
 		id: "typed-cells", title: "Keep leading zeros, numeric prices, live formulas and dates", attach: ["source/orders.csv"],
 		prompt: `Read the attached orders. Create ${costs} with one sheet named Costs. Use the header Code, Units, Price, Due, Total and keep the input order. Preserve leading zeros in codes, format Price as dollar currency and store Due as Excel dates. In E2 and E3 use formulas =B2*C2 and =B3*C3. In E4 put =SUM(E2:E3). Do not create other files.`,
 		checks: [{ read: "source/orders.csv" }, equals(costs, "sheets", ["Costs"]),
+			equals(costs, "header:Costs", ["Code", "Units", "Price", "Due", "Total"]),
 			equals(costs, "Costs!A2", "007"), equals(costs, "Costs!A3", "031"), equals(costs, "Costs!B2", units),
 			equals(costs, "Costs!C2", price), matches(costs, "format:Costs!C2", "\\$"),
 			equals(costs, "Costs!D2", due), equals(costs, "type:Costs!D2", "d"),
+			equals(costs, "Costs!B3", 5), equals(costs, "Costs!C3", 16), matches(costs, "format:Costs!C3", "\\$"),
+			equals(costs, "Costs!D3", "2027-03-28"), equals(costs, "type:Costs!D3", "d"),
+			...[2, 3, 4].map((row) => equals(costs, `type:Costs!E${row}`, "f")),
 			equals(costs, "Costs!E2", "=B2*C2"), equals(costs, "Costs!E3", "=B3*C3"), equals(costs, "Costs!E4", "=SUM(E2:E3)")],
 	}, [costs]);
 
@@ -70,7 +74,7 @@ export function exportsSuite(seed: number) {
 		prompt: `Read both attachments. Create ${deck} as exactly two slides. Start the first slide with the title Handoff and include the remittance project code, owner and ISO due date there. Title slide two Decisions and put one native table on it with header Project, Owner, USD. Use signed rows only in order with plain digits for USD. Save only this deck.`,
 		checks: [{ read: "source/review.md" }, { read: "source/remittance.txt" }, equals(deck, "slides", 2), matches(deck, "slide:1", "^Handoff\\b"),
 			...[code, owner, due].map((value) => matches(deck, "slide:1", value)), matches(deck, "slide:2", "^Decisions\\b"),
-			equals(deck, "slide:2:table:1", rows)],
+			equals(deck, "slide:2:tables", 1), equals(deck, "slide:2:table:1", rows)],
 	}, [deck]);
 
 	const linked = "out/linked.xlsx";
@@ -80,6 +84,7 @@ export function exportsSuite(seed: number) {
 		reopen: true,
 		followUp: `Rename only the first planned sheet to Actual. Read source/remittance.txt and create ${linked} with the planned layout and the approved and paid amounts as numbers. Use the formula =Actual!C2 for the link. Keep all other files unchanged.`,
 		checks: [{ firstExact: "READY" }, { calls: "write", count: 0, turn: 1 }, { read: "source/remittance.txt", turn: 2 }, equals(linked, "sheets", ["Actual", "Review"]),
+			equals(linked, "header:Actual", ["Approved", "Paid", "Balance"]), equals(linked, "type:Actual!C2", "f"), equals(linked, "type:Review!A2", "f"),
 			equals(linked, "Actual!A2", approved), equals(linked, "Actual!B2", paid), equals(linked, "Actual!C2", "=A2-B2"),
 			equals(linked, "Review!A1", "Balance"), equals(linked, "Review!A2", "=Actual!C2"), { calls: "write", count: 1 }],
 	}, [linked]);
@@ -93,5 +98,5 @@ export function exportsSuite(seed: number) {
 			...[code, due, `\\bBalance USD ${total}\\b`].flatMap((value) => [matches(memo, "text", value), matches(copy, "page:1", value)])],
 	}, [memo, copy]);
 
-	return { version: "exports-v2", tasks, fixtures, facts };
+	return { version: "exports-v3", tasks, fixtures, facts };
 }

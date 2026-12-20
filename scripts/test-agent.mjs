@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /** Exercise the actual pi process and bundled extensions using scripted local model responses. */
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -109,7 +110,7 @@ try {
 	await agent.newSession();
 	const path = await agent.getSessionFile();
 	const result = await ask("Read brief.txt, calculate the balance and save it to balance.docx.", [
-		call("read", { path: "brief.txt" }), call("calculate", { expression: "7420 - 5000" }),
+		call("read", { file: "brief.txt" }), call("calculate", { expression: "7420 - 5000" }),
 		call("write", { path: "balance.docx", content: "# Balance\n\nAmount due: 2420" }), "Saved balance.docx",
 	]);
 	assert.equal(result.reply, "Saved balance.docx");
@@ -117,7 +118,11 @@ try {
 	assert.equal(result.trace[2].verified, true);
 	assert.equal(result.trace[2].path, "balance.docx");
 	assert.equal(requests[0].parallel_tool_calls, false);
+	assert.ok(requests[0].messages.some((m) => m.role === "system" && m.content.includes(`Current working directory: ${workspace}`)));
 	assert.ok(!requests[0].tools.some((t) => t.function.name === "search"));
+	const schema = requests[0].tools.find((t) => t.function.name === "read").function.parameters;
+	assert.deepEqual(Object.keys(schema.properties), ["file", "query"]);
+	assert.deepEqual(schema.required, ["file"]);
 	assert.match(JSON.stringify(requests[3].messages.at(-1)), /Saved balance.docx/);
 	const page = async () => itemsFromMessages((await historyPage(path, await branch(path))).messages).filter((item) => item.kind === "tool");
 	const tools = await page();
@@ -127,6 +132,37 @@ try {
 	assert.equal(tools[2].verified, true);
 	assert.equal(dialogs, 0);
 	console.log("PASS pi RPC reads, calculates, writes a native file and restores evidence and verified receipts");
+
+	const python = resolve("build/runtime/python", process.platform === "win32" ? "python.exe" : "bin/python3");
+	execFileSync(python, ["-I", "-B", "-X", "utf8", "-c", `
+from reportlab.pdfgen.canvas import Canvas
+pdf = Canvas("brief.pdf")
+for title in ["Cover", "Second page"]:
+    pdf.drawString(36, 400, title)
+    pdf.showPage()
+pdf.save()
+`], { cwd: workspace, timeout: 30_000 });
+	const partial = await ask("Read only the second page of brief.pdf", [call("read", { file: "brief.pdf", query: "page 2" }), "Second page"]);
+	assert.equal(partial.toolErrors, 0);
+	assert.equal(partial.readsWithNotes, 1);
+	assert.equal(partial.trace[0].extractionNote, true);
+	assert.doesNotMatch(JSON.stringify(partial.trace), /PDF pages|Second page/);
+	assert.match((await page()).at(-1).warning, /Excerpts only/);
+	assert.match((await page()).at(-1).excerpt, /Page 2/);
+	assert.doesNotMatch((await page()).at(-1).excerpt, /Cover/);
+	console.log("PASS a partial PDF read preserves the note in the chat and records only its presence in the benchmark trace");
+
+	writeFileSync(join(workspace, "rows.txt"), Array.from({ length: 80 }, (_, i) => `entry ${i + 1} ${"x".repeat(400)}`).join("\n"));
+	const searchRows = call("read", { file: "rows.txt", query: "entry" });
+	const advancing = await ask("Check every entry in rows.txt", [...Array(5).fill(searchRows), "Checked"]);
+	assert.equal(advancing.toolErrors, 0);
+	const entries = (await page()).slice(-5).flatMap((item) => [...item.excerpt.matchAll(/^(\d+)│entry /gm)].map((m) => Number(m[1])));
+	assert.deepEqual(entries, Array.from({ length: 80 }, (_, i) => i + 1));
+	const reread = call("read", { file: "brief.txt" });
+	await ask("Check brief.txt", [...Array(4).fill(reread), "Done"]);
+	assert.equal(requests.at(-1).tools?.length ?? 0, 0);
+	assert.match(JSON.stringify(requests.at(-1).messages.at(-1)), /Tools are off/);
+	console.log("PASS repeated reads advance through all matches and repeated identical results switch tools off");
 
 	const write = call("write", { path: "brief.txt", content: "replacement" });
 	const denied = await ask("Change brief.txt", [write, write, "Cancelled"]);
@@ -158,15 +194,21 @@ try {
 	await agent.stop();
 	console.log("PASS reopened session confirms a replacement and moves a confirmed deletion into the isolated test trash");
 
-	agent = start({ INHOUSE_BENCH_TOOLS: "read,calculate", INHOUSE_BENCH_SEED: "0", INHOUSE_BENCH_MAX_OUTPUT: "256", INHOUSE_BENCH_THINKING: "off" });
+	agent = start({ INHOUSE_BENCH_TOOLS: "read,calculate", INHOUSE_BENCH_SEED: "0", INHOUSE_BENCH_MAX_OUTPUT: "256", INHOUSE_BENCH_THINKING: "off",
+		INHOUSE_BENCH_RELATIVE_CWD: "1" });
 	await agent.newSession();
-	await ask("Answer READY", ["READY"]);
+	writeFileSync(join(workspace, "status.txt"), "READY");
+	const relative = await ask("Read status.txt", [call("read", { path: "status.txt" }), "READY"]);
+	assert.equal(relative.trace[0].path, "status.txt");
+	assert.equal(relative.trace[0].isError, false);
 	const payload = requests.at(-1);
+	assert.ok(payload.messages.some((m) => m.role === "system" && m.content.endsWith("Current working directory: .") && !m.content.includes(workspace)));
+	assert.match(JSON.stringify(payload.messages.at(-1)), /READY/);
 	assert.deepEqual(payload.tools.map((t) => t.function.name).sort(), ["calculate", "read"]);
 	assert.equal(payload.seed, 0);
 	assert.equal(payload.max_tokens ?? payload.max_completion_tokens, 256);
 	assert.equal(payload.chat_template_kwargs.enable_thinking, false);
-	console.log("PASS benchmark tool selection, sampling seed, token budget and thinking option reach the local provider");
+	console.log("PASS benchmark overrides reach the provider and a relative folder label preserves actual file reads");
 } catch (error) {
 	if (existsSync(logFile)) console.error(readFileSync(logFile, "utf8").slice(-1300));
 	throw error;

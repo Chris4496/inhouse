@@ -1,14 +1,18 @@
-import { memo, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, type RefObject, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AppPlatform } from "../shared/types.ts";
-import { Spinner, Steps, ToolRow, UserMessageBubble } from "./chat-elements.tsx";
-import { Markdown, MessageMeta, readableText, Thought } from "./components.tsx";
+import { runningLabel, Spinner, Steps, ToolRow, UserMessageBubble } from "./chat-elements.tsx";
+import { Markdown, MessageMeta, Thought } from "./components.tsx";
 import { Attachments } from "./composer.tsx";
-import { collectSources, type Reference, reviewFiles, toolPath } from "./evidence.ts";
+import { activitySummary, collectSources, excerptLabel, laterFileChanges, readReference, type Reference, reviewFiles, sameFile, savedFiles, toolPath } from "./evidence.ts";
 import { FindInChat } from "./find-in-chat.tsx";
+import { AlertIcon, DisclosureIcon, EditIcon, RegenerateIcon } from "./icons.tsx";
 import { Modal } from "./modal.tsx";
-import { GeneratedFiles, linkReferences, SourceModal, TurnEvidence } from "./sources.tsx";
-import type { ChatState, Item } from "./state.ts";
-import { button, cn, ghostButton, primaryButton } from "./ui.ts";
+import { platformCopy } from "./platform.ts";
+import { linkReferences, TurnEvidence } from "./sources.tsx";
+import { canLaunch, GeneratedFiles } from "./file-results.tsx";
+import { SourceModal } from "./source-view.tsx";
+import { type ChatState, type Item, readableText, type ToolItem } from "./state.ts";
+import { button, cn, messageAction, primaryButton } from "./ui.ts";
 
 type UserItem = Extract<Item, { kind: "user" }>;
 type AssistantItem = Extract<Item, { kind: "assistant" }>;
@@ -63,17 +67,6 @@ function toTurns(items: Item[]): Turn[] {
 	return turns;
 }
 
-/**
- * The one line the steps fold into, such as "Used 3 tools". It never starts
- * with "Thought", so it reads apart from the reasoning lines inside it.
- */
-function stepsLabel(steps: Piece[]): string {
-	const tools = steps.filter((piece) => piece.item.kind === "tool").length;
-	if (tools > 0) return `Used ${tools} ${tools === 1 ? "tool" : "tools"}`;
-	const thoughts = steps.filter((piece) => piece.part === "thought").length;
-	return thoughts > 1 ? `Reasoned in ${thoughts} parts` : "Show steps";
-}
-
 interface ConversationProps {
 	chat: ChatState;
 	workspace: string;
@@ -109,7 +102,7 @@ function Resubmit(props: {
 			<h2 id="resubmit-title" className="text-lg font-semibold">{props.label}</h2>
 			<p className="my-3 text-sm text-muted">Send a new message in this chat. Earlier replies and your current draft stay in place.</p>
 			{props.changes && <p className="mb-3 text-sm text-danger">The previous attempt included file changes. Review the request before running it again.</p>}
-			{files.length > 0 && <Attachments files={files} remove={(file) => setFiles(files.filter((f) => f !== file))} />}
+			{files.length > 0 && <div className="max-h-28 overflow-y-auto"><Attachments files={files} remove={(file) => setFiles(files.filter((f) => f !== file))} /></div>}
 			<textarea className="max-h-[40vh] min-h-32 w-full rounded-lg border border-line bg-bg p-3" rows={5} aria-label="Edit message"
 				value={text} disabled={pending} onChange={(event) => setText(event.target.value)} />
 			{failed && <p className="text-sm text-danger" role="alert">Could not send. Check the attachments or try again.</p>}
@@ -125,22 +118,50 @@ function samePieces(a: Piece[], b: Piece[]) {
 	return a.length === b.length && a.every((piece, i) => piece.part === b[i]?.part && piece.item === b[i]?.item);
 }
 
+// Text deltas rebuild the steps array. Preserve the tool selection until a receipt changes,
+// so merging excerpts and reviewing requested destinations run once per tool event.
+function createToolSelector() {
+	let previous: ToolItem[] = [];
+	return (tools: ToolItem[]) => {
+		if (previous.length !== tools.length || tools.some((tool, i) => tool !== previous[i])) previous = tools;
+		return previous;
+	};
+}
+
 // While a reply streams, completed turns keep their rendered Markdown, citations and source excerpts.
-const TurnView = memo(function TurnView({ turn, platform, workspace, working, locked, resubmit }: Pick<ConversationProps, "platform" | "workspace" | "locked" | "resubmit"> & {
+const TurnView = memo(function TurnView({ turn, platform, workspace, working, pending, locked, resubmit, later }: Pick<ConversationProps, "platform" | "workspace" | "locked" | "resubmit"> & {
 	turn: Turn;
+	later: ReadonlyMap<ToolItem, ToolItem>;
 	working: boolean;
+	pending: boolean;
 }) {
 	const { user, reply, steps } = turn;
 	const [reference, show] = useState<Reference>();
 	const [edit, setEdit] = useState<string>();
 	const [openFailed, setOpenFailed] = useState(false);
-	const tools = useMemo(() => steps.flatMap((piece) => piece.item.kind === "tool" ? [piece.item] : []), [steps]);
+	const selectTools = useMemo(createToolSelector, []);
+	const tools = selectTools(steps.flatMap((piece) => piece.item.kind === "tool" ? [piece.item] : []));
 	const sources = useMemo(() => collectSources(tools, workspace), [tools, workspace]);
+	const reads = useMemo(() => {
+		const entries = new Map<ToolItem, { ref: Reference; location: string }>();
+		for (const step of tools) {
+			if (step.name !== "read" || step.status !== "done") continue;
+			const source = sources.find((s) => sameFile(s.path, toolPath(step, workspace), workspace));
+			const ref = source && readReference(source, step);
+			if (ref) entries.set(step, { ref, location: excerptLabel(ref.source) });
+		}
+		return entries;
+	}, [tools, sources, workspace]);
+	const files = useMemo(() => savedFiles(tools, workspace), [tools, workspace]);
+	const activity = useMemo(() => activitySummary(tools, workspace, platformCopy(platform).trash), [tools, workspace, platform]);
+	const progress = activity.completed ? `${activity.completed} ${activity.completed === 1 ? "step" : "steps"} completed` : "Working";
+	const label = pending ? "Waiting for approval" : !tools.length ? "Activity" : working && !reply ? progress : activity.summary;
+	const running = working && !pending && !reply && tools.findLast((step) => step.status === "running");
 	const decorate = useCallback((root: HTMLElement) => linkReferences(root, sources, show), [sources]);
 	const changes = tools.some((step) => step.name === "write" || step.name === "delete");
-	const review = useMemo(() => reviewFiles(user?.text ?? "", tools, workspace), [user, tools, workspace]);
-	const unconfirmed = !working && changes && review.problems.length > 0 &&
-		((review.requested > 0 && !review.saved) || !tools.some((step) => step.status === "done" && (step.name === "write" || step.name === "delete")));
+	const review = useMemo(() => reviewFiles(tools, workspace), [tools, workspace]);
+	const onlyDeclined = review.declined > 0 && review.declined === review.problems.length;
+	const unconfirmed = !working && changes && review.problems.length > 0;
 	const failed = !reply || review.problems.length > 0 || [...steps, ...turn.after].some((piece) => piece.item.kind === "notice" && piece.item.tone === "error");
 	const repeat = () => {
 		if (!user) return;
@@ -156,21 +177,23 @@ const TurnView = memo(function TurnView({ turn, platform, workspace, working, lo
 			const item = piece.item;
 			const final = item === reply && item.done && !working;
 			return (
-				<div className="flex max-w-full min-w-0 flex-col gap-1.5" data-testid="assistant-message" key={item.id}>
+				<div className="min-w-0" data-testid="assistant-message" key={item.id}>
 					{readableText(item.text) ? <Markdown text={item.text} decorate={final && sources.length ? decorate : undefined} /> : <p className="text-muted">Writing…</p>}
-					{final && (
-						<div className="flex items-center gap-1 text-[0.8rem]">
-							<MessageMeta time={item.time} text={readableText(item.text)} align="start" />
-							{user && !failed && <button type="button" className={ghostButton} data-testid="regenerate" disabled={locked} title="Send the request again in this chat" onClick={repeat}>Regenerate</button>}
-						</div>
-					)}
 				</div>
 			);
 		}
 		if (piece.part !== "other") return null;
 		const item = piece.item;
-		if (item.kind === "tool") return <ToolRow item={item} workspace={workspace} platform={platform} key={item.id}
-			onOpenFile={(path) => void window.desk.openFile(path).catch(() => setOpenFailed(true))} />;
+		if (item.kind === "tool") {
+			const read = reads.get(item);
+			return <ToolRow item={item} workspace={workspace} platform={platform} key={item.id} pending={pending}
+				readLabel={read && !read.ref.source.url ? read.ref.source.label ?? read.ref.source.name : undefined}
+				location={read?.location} onShowSource={read ? () => show(read.ref) : undefined}
+				onOpenFile={!later.has(item) && files.some(({ item: saved, path }) => saved === item && canLaunch(path)) ? (path) => {
+					setOpenFailed(false);
+					void window.desk.openFile(path).catch(() => setOpenFailed(true));
+				} : undefined} />;
+		}
 		return <p className={cn("text-[0.9rem]", item.tone === "error" ? "text-danger" : "text-muted")} key={item.id}>{item.text}</p>;
 	};
 
@@ -179,52 +202,70 @@ const TurnView = memo(function TurnView({ turn, platform, workspace, working, lo
 			{user && (
 				<div className="flex max-w-[85%] flex-col gap-1 self-end" data-testid="user-message">
 					<UserMessageBubble text={user.text} files={user.files} status={(file) => {
-						const step = tools.findLast((item) => item.name === "read" && toolPath(item, workspace) === file);
+						const step = tools.findLast((item) => item.name === "read" && sameFile(toolPath(item, workspace), file, workspace));
 						if (!step) return working ? "Attached" : "Not opened";
 						if (step.status !== "done") return step.status === "running" ? "Reading…" : "Incomplete";
-						return step.warning ? "Partial" : step.excerpt?.includes("(OCR)") ? "Read · OCR" : "Read";
+						const source = sources.find((item) => sameFile(item.path, file, workspace));
+						if (source?.partial || source?.warnings.length) return "Partial";
+						return source?.rows.some((row) => row.ocr) ? "Read · OCR" : "Read";
 					}} />
 					<div className="flex items-center justify-end gap-1 text-[0.8rem]">
-						<button type="button" className={ghostButton} disabled={locked} data-testid="edit-message" onClick={() => setEdit("Edit and resend")}>Edit</button>
 						<MessageMeta time={user.time} text={user.text} align="end" />
+						<button type="button" className={messageAction} disabled={locked} data-testid="edit-message" aria-label="Edit message"
+							title="Edit message" onClick={() => setEdit("Edit and resend")}><EditIcon /></button>
 					</div>
 				</div>
 			)}
-			{steps.length === 1 && steps[0]?.part === "thought" ? renderPiece(steps[0]) : steps.length > 0 && (
-				<Steps folded={reply !== undefined} label={stepsLabel(steps)}>
+			{steps.length === 1 && (steps[0]?.part === "thought" || steps[0]?.item.kind === "notice") ? renderPiece(steps[0]) : steps.length > 0 && (
+				<Steps folded={reply !== undefined} working={working} issues={activity.issues} declined={activity.declined} pending={pending} label={label}
+					current={running ? runningLabel(running, platform, workspace) : undefined}>
 					{steps.map(renderPiece)}
 				</Steps>
 			)}
 			{openFailed && <p className="text-sm text-danger" role="alert">This file could not be opened.</p>}
-			{working && review.requested > 1 && (
-				<p role="status" className="text-sm text-muted">{review.saved} of {review.requested} requested files saved</p>
-			)}
 			{!working && review.problems.length > 0 && (
-				<div role="status" data-testid="file-problems" className="rounded-lg border border-line bg-surface p-3 text-sm text-danger [overflow-wrap:anywhere]">
-					<p className="font-semibold">File changes need attention</p>
-					{review.problems.map((problem) => <p key={problem}>{problem}</p>)}
+				<div role="status" data-testid="file-problems" className={cn("flex gap-2.5 rounded-xl border p-3.5 text-sm [overflow-wrap:anywhere]",
+					onlyDeclined ? "border-line bg-surface" : "border-warning/25 bg-warning/5")}>
+					{!onlyDeclined && <span className="mt-0.5 text-warning"><AlertIcon /></span>}
+					<div className="min-w-0 space-y-1">
+						{!onlyDeclined && <p className="font-semibold text-warning">File changes need attention</p>}
+						{review.problems.map((problem) => <p key={problem}>{problem}</p>)}
+					</div>
 				</div>
 			)}
 			{reply && (unconfirmed ? (
-				<details data-testid="unconfirmed-reply">
-					<summary className="cursor-pointer text-sm text-muted hover:text-fg">Show assistant reply · file changes unconfirmed</summary>
+				<details data-testid="unconfirmed-reply" className="group">
+					<summary className="flex min-h-8 w-fit cursor-pointer list-none items-center gap-1.5 rounded text-sm text-muted hover:text-fg">
+						<span className="inline-flex group-open:rotate-90"><DisclosureIcon /></span> Assistant reply{!onlyDeclined && (files.length > 0 ? " · some saves unconfirmed" : " · file changes unconfirmed")}
+					</summary>
 					{renderPiece({ part: "text", item: reply })}
+					{reply.done && <MessageMeta time={reply.time} text={readableText(reply.text)} align="start" />}
 				</details>
 			) : renderPiece({ part: "text", item: reply }))}
 			{turn.after.map(renderPiece)}
-			<GeneratedFiles tools={tools} workspace={workspace} platform={platform} />
+			<GeneratedFiles files={files} workspace={workspace} platform={platform} later={later} />
 			<TurnEvidence sources={sources} tools={tools} workspace={workspace} working={working} attachments={user?.files ?? []} show={show} />
-			{!working && user && failed && <button type="button" className={cn(button, "self-start text-sm")} disabled={locked} data-testid="retry" onClick={repeat}>Retry</button>}
+			{!working && ((reply?.done && !unconfirmed) || (user && failed && !onlyDeclined)) && (
+				<div className="flex items-center gap-1 text-[0.8rem]">
+					{reply?.done && !unconfirmed && <MessageMeta time={reply.time} text={readableText(reply.text)} align="start" />}
+					{user && !onlyDeclined && (failed ?
+						<button type="button" className={cn(button, "text-sm")} disabled={locked} data-testid="retry" onClick={repeat}>Retry</button> :
+						<button type="button" className={messageAction} data-testid="regenerate" disabled={locked} aria-label="Regenerate"
+							title={changes ? "Review and regenerate" : "Regenerate"} onClick={repeat}>
+							<RegenerateIcon />
+						</button>
+					)}
+				</div>
+			)}
 			{reference && <SourceModal reference={reference} platform={platform} close={() => show(undefined)} />}
 			{edit && user && <Resubmit label={edit} user={user} changes={changes} send={resubmit} close={() => setEdit(undefined)} />}
 		</article>
 	);
-}, (a, b) => a.platform === b.platform && a.workspace === b.workspace && a.locked === b.locked &&
-	a.working === b.working && a.resubmit === b.resubmit && a.turn.user === b.turn.user && a.turn.reply === b.turn.reply &&
+}, (a, b) => a.platform === b.platform && a.workspace === b.workspace && a.locked === b.locked && a.later === b.later &&
+	a.working === b.working && a.pending === b.pending && a.resubmit === b.resubmit && a.turn.user === b.turn.user && a.turn.reply === b.turn.reply &&
 	samePieces(a.turn.steps, b.turn.steps) && samePieces(a.turn.after, b.turn.after));
 
 export function Conversation({ chat, workspace, platform, locked, loadEarlier, resubmit, scroller, pinned, find, closeFind }: ConversationProps) {
-	const [jump, setJump] = useState(false);
 	const [loading, setLoading] = useState(false);
 	const [error, setError] = useState(false);
 	const anchor = useRef<{ height: number; top: number }>(undefined);
@@ -232,6 +273,9 @@ export function Conversation({ chat, workspace, platform, locked, loadEarlier, r
 	const last = visible.at(-1);
 	const waiting = chat.busy && !chat.dialog && (!last || last.kind === "user" || (last.kind === "tool" && last.status !== "running"));
 	const turns = useMemo(() => toTurns(visible), [visible]);
+	const selectChanges = useMemo(createToolSelector, []);
+	const changes = selectChanges(visible.filter((item): item is ToolItem => item.kind === "tool" && (item.name === "write" || item.name === "delete")));
+	const later = useMemo(() => laterFileChanges(changes, workspace), [changes, workspace]);
 	const earlier = useCallback(async () => {
 		const element = scroller.current;
 		if (!chat.before || !element || loading) return;
@@ -249,41 +293,27 @@ export function Conversation({ chat, workspace, platform, locked, loadEarlier, r
 		element.scrollTop = anchor.current.top + element.scrollHeight - anchor.current.height;
 		anchor.current = undefined;
 	}, [chat.before, scroller]);
-	useEffect(() => {
-		if (chat.busy && pinned.current) setJump(false);
-	}, [chat.busy, pinned]);
 
 	return (
 		<div className="relative flex min-h-0 flex-1 flex-col">
 			{find && <FindInChat scroller={scroller} close={closeFind} loadMore={chat.before && !loading && !error ? earlier : undefined} loading={loading} />}
 			<div className="relative min-h-0 flex-1">
-				<div className="h-full overflow-y-auto px-6 pt-8 pb-2" ref={scroller}
-					onScroll={(event) => {
-						const element = event.currentTarget;
-						pinned.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
-						setJump(!pinned.current);
-					}}>
+				<div className="h-full scroll-pt-9 scroll-pb-6 overflow-y-auto px-[calc(1.5rem-var(--scrollbar-size))] pt-8 pb-2 [scrollbar-gutter:stable_both-edges]" ref={scroller}>
 					<div className="mx-auto flex max-w-[720px] flex-col gap-5 pb-8" data-testid="thread">
 						{chat.before && <button type="button" className={cn(button, "self-center text-sm")} onClick={() => void earlier()} disabled={loading} data-testid="earlier">
 							{loading ? "Loading…" : "Load earlier messages"}
 						</button>}
 						{error && <p role="alert" className="text-sm text-danger">Could not load earlier messages. Try reopening the chat.</p>}
 						{turns.map((turn, index) => (
-							<TurnView key={turn.key} turn={turn} platform={platform} workspace={workspace} locked={locked}
+							<TurnView key={turn.key} turn={turn} platform={platform} workspace={workspace} locked={locked} later={later}
+								pending={chat.dialog?.method === "confirm" && index === turns.length - 1}
 								working={chat.busy && index === turns.length - 1} resubmit={resubmit} />
 						))}
 						{(waiting || chat.activity) && <p className="text-muted"><Spinner /> {chat.activity ?? "Working…"}</p>}
 					</div>
 				</div>
-				<div className="pointer-events-none absolute top-0 right-2.5 left-0 h-10 bg-linear-to-b from-bg via-bg/70 to-transparent" data-testid="fade-top" />
+				<div className="pointer-events-none absolute top-0 right-2.5 left-0 h-5 bg-linear-to-b from-bg via-bg/65 to-transparent" data-testid="fade-top" />
 				<div className="pointer-events-none absolute right-2.5 bottom-0 left-0 h-5 bg-linear-to-t from-bg/80 to-transparent" data-testid="fade" />
-				{jump && (
-					<button type="button" data-testid="jump-to-bottom" className={cn(button, "absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full text-sm shadow-card")}
-						onClick={() => {
-							pinned.current = true;
-							if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
-						}}>↓ Latest message</button>
-				)}
 			</div>
 		</div>
 	);

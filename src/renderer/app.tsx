@@ -1,4 +1,4 @@
-import { type DragEvent, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import { type DragEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { AppPlatform, ChatList, ChatSummary, DeskApi, DialogResponse, Settings, Status, UpdateState } from "../shared/types.ts";
 import { fileName } from "./chat-elements.tsx";
@@ -7,6 +7,7 @@ import { DialogSheet, Logo, Setup, useSlidingText } from "./components.tsx";
 import { Conversation } from "./conversation.tsx";
 import { Composer } from "./composer.tsx";
 import { blank, draftsReducer } from "./drafts.ts";
+import { CompareIcon, CompassIcon, FileTextIcon, LatestIcon, MailIcon, SearchIcon } from "./icons.tsx";
 import { UpdatePanel } from "./updates.tsx";
 import { Models } from "./models.tsx";
 import { Sidebar } from "./sidebar.tsx";
@@ -22,6 +23,8 @@ declare global {
 
 interface Starter {
 	title: string;
+	label: string;
+	icon: ReactNode;
 	/** Number of files to ask for before sending. */
 	files?: number;
 	prompt: string;
@@ -30,17 +33,21 @@ interface Starter {
 const STARTERS: Starter[] = [
 	{
 		title: "Summarise a document",
+		label: "Summarise",
+		icon: <FileTextIcon />,
 		files: 1,
 		prompt: "Summarise the attached document. Give the main points, any decisions, and any actions with owners and dates.",
 	},
 	{
 		title: "Compare two documents",
+		label: "Compare",
+		icon: <CompareIcon />,
 		files: 2,
 		prompt: "Read both attached files, one at a time. Compare what stayed the same and what changed or conflicts in a table. Name both files in the column headers. Cite the line numbers before │ for the changed items.",
 	},
-	{ title: "Research a topic", prompt: "Research this and give me a short briefing with sources: " },
-	{ title: "Find a file", prompt: "Find a file in the shared folder: " },
-	{ title: "Draft an email", prompt: "Draft a short, polite email to [who] about [what]. " },
+	{ title: "Research a topic", label: "Research", icon: <CompassIcon />, prompt: "Research this and give me a short briefing with sources: " },
+	{ title: "Find a file", label: "Find a file", icon: <SearchIcon />, prompt: "Find a file in the shared folder: " },
+	{ title: "Draft an email", label: "Draft email", icon: <MailIcon />, prompt: "Draft a short, polite email to [who] about [what]. " },
 ];
 
 function greeting(): string {
@@ -54,6 +61,24 @@ function greeting(): string {
 /** A token count kept short: 84, 13.1k. */
 function formatTokens(count: number): string {
 	return count < 1000 ? String(count) : `${(count / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+}
+
+function ContextUsage({ used, capacity }: { used: number; capacity: number }) {
+	const percent = Math.min(100, Math.max(0, Math.round(used * 100 / capacity)));
+	const label = `${percent}% of context used · ${used.toLocaleString()} of ${capacity.toLocaleString()} tokens`;
+	return (
+		<span className="no-drag inline-flex shrink-0 items-center gap-2 border-l border-line pl-3.5 text-[0.8rem] text-muted tabular-nums"
+			data-testid="context" title={`${label}. Older messages are summarised as the chat fills up.`}>
+			<meter className="sr-only" aria-label="Chat context" aria-valuetext={label} min={0} max={capacity} value={used} />
+			<svg className="shrink-0 -rotate-90" width="16" height="16" viewBox="0 0 16 16" fill="none" strokeWidth="2" aria-hidden="true">
+				<circle cx="8" cy="8" r="6" stroke="currentColor" opacity=".25" />
+				<circle cx="8" cy="8" r="6" stroke="currentColor" pathLength="100" strokeDasharray={`${percent} 100`}
+					className={percent >= 90 ? "text-warning" : "text-accent"} />
+			</svg>
+			<span aria-hidden="true" className="hidden @min-[430px]/title:inline">{formatTokens(used)} / {formatTokens(capacity)}</span>
+			<span aria-hidden="true" className="@min-[430px]/title:hidden">{percent}%</span>
+		</span>
+	);
 }
 
 function readCollapsed(): boolean {
@@ -77,6 +102,7 @@ function App() {
 	const [updates, setUpdates] = useState<UpdateState>({ phase: "unavailable", version: "" });
 	const [showUpdates, setShowUpdates] = useState(false);
 	const [find, setFind] = useState(false);
+	const [showLatest, setShowLatest] = useState(false);
 	const [error, setError] = useState<string>();
 	const [dragging, setDragging] = useState(false);
 	const dragDepth = useRef(0);
@@ -93,6 +119,8 @@ function App() {
 	const [pendingDelete, setPendingDelete] = useState<ChatSummary>();
 	const scroller = useRef<HTMLDivElement>(null);
 	const input = useRef<HTMLTextAreaElement>(null);
+	const closeFind = () => { setFind(false); input.current?.focus(); };
+	const chatSearch = useRef<HTMLInputElement>(null);
 	const pinned = useRef(true);
 
 	useEffect(() => {
@@ -168,6 +196,7 @@ function App() {
 		if (!sending.current) for (const id of keys.current.keys()) if (!live.has(id)) keys.current.delete(id);
 	}, [chats, chatId, draftKey]);
 	const chat = preview?.chat ?? ((chatId && conversations[chatId]) || initialChat);
+	const conversationKey = preview?.key ?? chatId;
 	// Only one chat replies at a time; the others can be read meanwhile.
 	const question = chats.chats.find((entry) => entry.waiting && entry.id !== chatId);
 	const busyElsewhere = chats.chats.some((entry) => entry.running && entry.id !== chatId);
@@ -193,6 +222,19 @@ function App() {
 		dispatchChats({ type: "keep", ids });
 	}, [chats]);
 
+	const jumpToLatest = useCallback(() => {
+		pinned.current = true;
+		setShowLatest(false);
+		const element = scroller.current;
+		if (element) element.scrollTop = element.scrollHeight;
+	}, []);
+
+	// Switching chats closes the previous search and puts focus in the composer.
+	useEffect(() => {
+		setFind(false);
+		if (chatId) input.current?.focus();
+	}, [chatId]);
+
 	// Follow new output unless the user has scrolled up to read.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: runs whenever the conversation changes
 	useEffect(() => {
@@ -200,34 +242,29 @@ function App() {
 		if (element && pinned.current) element.scrollTop = element.scrollHeight;
 	}, [chat]);
 
-	// Switching chats lands at the latest message, ready to type.
-	useEffect(() => {
-		pinned.current = true;
-		setFind(false);
-		if (chatId) input.current?.focus();
-	}, [chatId]);
-
 	const empty = chat.items.length === 0;
-	// Stay at the latest message while the conversation's box changes height, as
-	// it does when the strip above it grows to hold a title.
+	// The toolbar shows the shortcut only while reading older messages. Track
+	// the actual scroll pane, which is replaced when opening a different chat.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the box is replaced when these change, so it is observed again
-	useEffect(() => {
+	useLayoutEffect(() => {
 		const element = scroller.current;
 		if (!element) return;
+		jumpToLatest();
+		const updatePosition = () => {
+			pinned.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+			setShowLatest(!pinned.current);
+		};
 		const observer = new ResizeObserver(() => {
-			if (pinned.current) element.scrollTop = element.scrollHeight;
+			if (pinned.current) jumpToLatest();
+			else updatePosition();
 		});
 		observer.observe(element);
-		return () => observer.disconnect();
-	}, [ready, empty]);
-
-	// biome-ignore lint/correctness/useExhaustiveDependencies: the box is sized again when its text changes or it moves
-	useEffect(() => {
-		const element = input.current;
-		if (!element) return;
-		element.style.height = "auto";
-		element.style.height = `${Math.min(element.scrollHeight, 200)}px`;
-	}, [draft, empty]);
+		element.addEventListener("scroll", updatePosition);
+		return () => {
+			observer.disconnect();
+			element.removeEventListener("scroll", updatePosition);
+		};
+	}, [ready, empty, conversationKey, jumpToLatest]);
 
 	const toggleSidebar = useCallback(() => {
 		setCollapsed((value) => {
@@ -309,20 +346,29 @@ function App() {
 		try { await window.desk.newChat(); input.current?.focus(); } catch { setError("Could not start a new chat. Try again."); }
 	}, []);
 
-	// Keyboard shortcuts: Cmd/Ctrl+N for a new chat, Cmd/Ctrl+B for the sidebar.
+	// Keep history search separate from finding text inside the current conversation.
 	useEffect(() => {
 		const onGlobalKeyDown = (event: globalThis.KeyboardEvent) => {
 			const mod = platform === "mac" ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-			if (!mod || event.altKey || event.shiftKey) return;
+			if (!mod || event.altKey || event.shiftKey || event.isComposing || event.defaultPrevented) return;
 			const key = event.key.toLowerCase();
 			if (document.querySelector("dialog[open], [aria-modal=true]")) return;
 			if (key === "n" && ready) {
 				event.preventDefault();
 				void newChat();
+			} else if (key === "k" && chatSearch.current) {
+				event.preventDefault();
+				if (collapsed) toggleSidebar();
+				requestAnimationFrame(() => {
+					chatSearch.current?.focus({ preventScroll: true });
+					chatSearch.current?.select();
+				});
 			} else if (key === "f" && ready && !empty) {
 				event.preventDefault();
 				setFind(true);
-				document.querySelector<HTMLInputElement>("[data-testid=in-chat-search] input")?.select();
+				const search = document.querySelector<HTMLInputElement>("#find-in-chat input");
+				search?.focus();
+				search?.select();
 			} else if (key === "b") {
 				event.preventDefault();
 				toggleSidebar();
@@ -338,7 +384,7 @@ function App() {
 			window.removeEventListener("keydown", onGlobalKeyDown);
 			window.removeEventListener("blur", clearDrag);
 		};
-	}, [platform, ready, newChat, toggleSidebar, empty]);
+	}, [platform, ready, newChat, toggleSidebar, collapsed, empty]);
 
 	const openChat = useCallback(async (saved: ChatSummary) => {
 		if (saved.id && saved.id === chatId) return;
@@ -443,7 +489,7 @@ function App() {
 					<DialogSheet dialog={chat.dialog} onAnswer={answerDialog} key={chat.dialog.id} />
 				</div>
 			)}
-			{chat.busy && chatId && !preview && !chat.answeringNow && (
+			{chat.busy && chatId && !preview && !chat.answeringNow && !chat.dialog && (
 				<div className="mb-2 flex justify-end">
 					<button
 						type="button"
@@ -465,6 +511,7 @@ function App() {
 				settings={settings}
 				empty={empty}
 				busy={chat.busy}
+				question={Boolean(chat.dialog)}
 				busyElsewhere={busyElsewhere}
 				disabled={!ready || Boolean(opening)}
 				setText={setDraft}
@@ -473,14 +520,14 @@ function App() {
 				send={() => void send(draft, files)}
 				stop={() => { if (chatId) void window.desk.stop(chatId); }}
 			/>
-			<div className="flex items-center justify-between gap-2 px-1.5 pt-1.5 text-[0.87rem] text-muted">
+			<div className="flex items-center justify-between gap-2 px-1.5 pt-1.5 text-[0.87rem] text-muted" data-testid="workspace-bar">
 				<div className="flex min-w-0 items-center gap-1.5">
 				{empty ? (
 					<ProjectPicker workspace={workspace} recent={recentFolders} disabled={!ready} platform={platform} />
 				) : (
 					<button
 						type="button"
-						className={cn(ghostButton, "flex max-w-[260px] items-center gap-1.5")}
+						className={cn(ghostButton, "flex min-w-0 max-w-[260px] items-center gap-1.5")}
 						title={`Show ${workspace} in ${copy.fileManager}`}
 						onClick={() => void window.desk.openWorkspace()}
 					>
@@ -526,13 +573,14 @@ function App() {
 		>
 			{/* The sidebar slides shut: its wrapper narrows to nothing while the sidebar keeps its width. */}
 			<div
-				className={cn("flex shrink-0 overflow-hidden transition-[width] duration-200 ease-out", collapsed ? "w-0" : "w-[264px]")}
+				className={cn("flex shrink-0 overflow-hidden [--sidebar-width:clamp(232px,30vw,264px)] transition-[width] duration-200 ease-out motion-reduce:transition-none", collapsed ? "w-0" : "w-(--sidebar-width)")}
 				data-testid="sidebar-wrap"
 				data-collapsed={collapsed}
 				inert={collapsed}
 			>
 				<Sidebar
 					chats={chats.chats}
+					searchInput={chatSearch}
 					activeKey={activeKey}
 					enabled={ready}
 					theme={settings.theme}
@@ -558,9 +606,10 @@ function App() {
 				*/}
 				<div
 					className={cn(
-						"drag flex shrink-0 items-center gap-2 pr-6 transition-[height] duration-200 ease-out",
-						collapsed || chatTitle || context !== undefined ? "h-12" : "h-7",
-						collapsed ? (fullscreen ? "pl-2.5" : "pl-[84px]") : "pl-6",
+						"drag @container/title flex shrink-0 items-center gap-3 pr-5 transition-[height] duration-200 ease-out motion-reduce:transition-none",
+						collapsed || !empty ? "h-[52px]" : "h-7",
+						!empty && "border-b border-line/60",
+						collapsed ? (platform !== "mac" || fullscreen ? "pl-2.5" : "pl-[84px]") : "pl-6",
 					)}
 				>
 					{collapsed && (
@@ -576,7 +625,7 @@ function App() {
 					{chatTitle && (
 						// no-drag: a region that drags the window gets no pointer events, so the title could not slide.
 						<h1
-							className="no-drag min-w-0 truncate text-[0.92rem] font-medium"
+							className="no-drag min-w-0 truncate text-[0.98rem] font-semibold tracking-[-0.012em]"
 							data-testid="chat-title"
 							ref={slidingTitle.ref}
 							onMouseEnter={slidingTitle.start}
@@ -585,16 +634,30 @@ function App() {
 							{chatTitle}
 						</h1>
 					)}
-					{ready && !empty && <button type="button" className={cn(ghostButton, "no-drag ml-auto shrink-0 text-sm")} data-testid="find-in-chat" aria-label="Find in this chat" onClick={() => setFind(!find)}>Find</button>}
-					{context !== undefined && (
-						<span
-							className="no-drag shrink-0 animate-[fade-in_0.25s_ease-out] text-[0.8rem] text-muted tabular-nums"
-							data-testid="context"
-							title={`This chat uses ${context.toLocaleString()} of the model’s ${contextWindow.toLocaleString()} tokens. When it fills up, older messages are summarised to make room.`}
-						>
-							{formatTokens(context)} / {formatTokens(contextWindow)}
-						</span>
+					{ready && !empty && (
+						<div className="no-drag ml-auto flex shrink-0 items-center gap-1.5">
+							{showLatest && (
+								<button type="button" title="Latest message" aria-label="Latest message" data-testid="jump-to-bottom"
+									className="inline-flex h-[30px] items-center gap-1.5 rounded-lg bg-accent/10 px-2 text-[0.85rem] font-medium text-accent hover:bg-accent/15"
+									onClick={() => {
+										jumpToLatest();
+										// The shortcut disappears on activation. Keep the keyboard in the current task.
+										const field = find ? document.querySelector<HTMLInputElement>("#find-in-chat input") : input.current;
+										field?.focus({ preventScroll: true });
+									}}>
+									<LatestIcon /><span className="hidden @min-[510px]/title:inline">Latest message</span>
+								</button>
+							)}
+							<button type="button" className={cn(iconButton, find && "bg-hover !text-fg")}
+								data-testid="find-in-chat" aria-label="Find in this chat" aria-expanded={find}
+								aria-controls={find ? "find-in-chat" : undefined}
+								aria-keyshortcuts={platform === "mac" ? "Meta+f" : "Control+f"}
+								title={`Find in this chat (${platform === "mac" ? "⌘F" : "Ctrl+F"})`} onClick={find ? closeFind : () => setFind(true)}>
+								<SearchIcon />
+							</button>
+						</div>
 					)}
+					{context !== undefined && <ContextUsage used={context} capacity={contextWindow} />}
 				</div>
 				{error && (
 					<div role="alert" className="mx-5 flex items-center justify-between gap-2 rounded-lg bg-danger/10 px-3 py-2 text-sm text-danger">
@@ -613,22 +676,25 @@ function App() {
 					</div>
 				) : empty ? (
 					// Auto margins above the greeting and the footnote centre the group between them.
-					<div className="flex flex-1 flex-col items-center overflow-y-auto px-6 py-4">
-						<h1 className="mt-auto mb-6 w-full max-w-[680px] text-center font-serif text-[2.1rem] leading-tight tracking-tight" data-testid="greeting">
-							<Logo className="mr-[0.35em]" />
+					<div className="@container/home flex flex-1 flex-col items-center overflow-y-auto px-6 py-4">
+						<h1 className="mt-auto mb-7 flex w-full max-w-[680px] items-center justify-center gap-3 text-center font-serif text-[clamp(1.8rem,5.8cqw,2.45rem)] leading-tight tracking-tight" data-testid="greeting">
+							<Logo />
 							{greeting()}
 						</h1>
 						<div className="w-full max-w-[680px]">{composer}</div>
-						<div className="mt-6 flex w-full max-w-[680px] flex-wrap justify-center gap-2">
+						<div className="mt-5 grid w-full max-w-[540px] grid-cols-1 gap-1 @min-[340px]/home:grid-cols-5" data-testid="starters">
 							{STARTERS.map((starter) => (
 								<button
 									type="button"
 									key={starter.title}
-									className="rounded-full border border-line px-3.5 py-1 text-[0.88rem] text-muted hover:bg-hover hover:text-fg disabled:opacity-40"
+									title={starter.title}
+									aria-label={starter.title}
+									className="group flex items-center gap-3 rounded-xl px-2 py-1.5 text-[0.78rem] font-medium text-muted @min-[440px]/home:text-[0.87rem] hover:bg-hover/60 hover:text-fg disabled:opacity-40 @min-[340px]/home:flex-col @min-[340px]/home:gap-2 @min-[340px]/home:px-0 @min-[340px]/home:py-3"
 									disabled={!ready || busyElsewhere || Boolean(opening)}
 									onClick={() => void runStarter(starter)}
 								>
-									{starter.title}
+									<span className="grid size-8 shrink-0 place-items-center rounded-xl border border-line/75 bg-surface text-fg shadow-xs group-hover:text-accent @min-[340px]/home:size-10 [&_svg]:size-[18px]">{starter.icon}</span>
+									<span>{starter.label}</span>
 								</button>
 							))}
 						</div>
@@ -636,10 +702,10 @@ function App() {
 					</div>
 				) : (
 					<>
-						<Conversation key={preview?.key ?? chatId} chat={chat} workspace={workspace} platform={platform}
+						<Conversation key={conversationKey} chat={chat} workspace={workspace} platform={platform}
 							locked={chat.busy || busyElsewhere || Boolean(opening)} scroller={scroller} pinned={pinned}
 							resubmit={resubmit} find={find && !opening}
-							closeFind={() => { setFind(false); input.current?.focus(); }} loadEarlier={loadEarlier} />
+							closeFind={closeFind} loadEarlier={loadEarlier} />
 						<footer className="shrink-0 px-6 pb-3">
 							<div className="mx-auto max-w-[720px]">{composer}</div>
 						</footer>

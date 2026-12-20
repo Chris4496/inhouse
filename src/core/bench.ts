@@ -18,7 +18,7 @@ import { getModel, modelChoices } from "./models.ts";
 import { Supervisor } from "./supervisor.ts";
 import { report, type ModelResult } from "./report.ts";
 
-const flags = new Set(["hard", "exports", "list"]);
+const flags = new Set(["hard", "exports", "list", "relative-cwd", "plan"]);
 const names = new Set(["suite", "seed", "tasks", "tools", "resume", "workspace-key", "thinking", "temperature", "max-output", "sampling-seed", "instructions", "max-continuations", "runs", "timeout", "label", "models", "out"]);
 const args = new Map<string, string>();
 for (let i = 2; i < process.argv.length; i++) {
@@ -33,6 +33,7 @@ for (let i = 2; i < process.argv.length; i++) {
 
 const option = (name: string) => args.get(name);
 if (["hard", "exports", "suite"].filter((flag) => args.has(flag)).length > 1) throw new Error("Select one of --hard, --exports or --suite.");
+if (args.has("plan") && (args.has("resume") || args.has("list"))) throw new Error("Use --plan by itself to validate a new trial.");
 
 function integer(name: string, fallback: number, min: number, max: number) {
 	const value = Number(option(name) ?? fallback);
@@ -72,8 +73,17 @@ if (requested && (requested.some((tool) => !allowed.includes(tool)) || new Set(r
 	throw new Error(`Choose distinct local --tools from ${allowed.join(",")}. Web access is disabled.`);
 }
 const tools = requested ? allowed.filter((name) => requested.includes(name)) : undefined;
-const tuning = { thinking, tools, maxOutput, temperature, samplingSeed, maxContinuations, instructionsHash: instructions ? fingerprint(instructions) : undefined };
+const relativeCwd = args.has("relative-cwd");
+if (relativeCwd) {
+	const prompt = join(runtimeDir, "agent", "extensions", "prompt-end.ts");
+	if (!existsSync(prompt) || !readFileSync(prompt, "utf8").includes("INHOUSE_BENCH_RELATIVE_CWD")) {
+		throw new Error("This runtime lacks --relative-cwd support. Run npm run bundle -- --only extensions first.");
+	}
+}
+const tuning = { thinking, tools, maxOutput, temperature, samplingSeed, maxContinuations,
+	relativeCwd: relativeCwd || undefined, instructionsHash: instructions ? fingerprint(instructions) : undefined };
 const benchEnvironment = {
+	...(relativeCwd ? { INHOUSE_BENCH_RELATIVE_CWD: "1" } : {}),
 	...(tools ? { INHOUSE_BENCH_TOOLS: tools.join(",") } : {}),
 	...(thinking === "default" ? {} : { INHOUSE_BENCH_THINKING: thinking }),
 	...(maxOutput !== undefined ? { INHOUSE_BENCH_MAX_OUTPUT: String(maxOutput) } : {}),
@@ -134,10 +144,10 @@ const results: ModelResult[] = modelIds.map((id) => {
 	return { id, name: model.name, weights: model.weights.sha256, contextWindow: model.contextWindow, outcomes: [] };
 });
 const meta = {
-	scoringVersion: 3, suite: generated?.version ?? "office", seed: generated ? seed : undefined, suiteHash: "", label, runs,
+	scoringVersion: 4, suite: generated?.version ?? "office", seed: generated ? seed : undefined, suiteHash: "", label, runs,
 	tasks: tasks.map((task) => task.id), timeoutSeconds: timeout / 1000, platform: process.platform, arch: process.arch,
 	memoryGiB: Math.round(totalmem() / 1024 ** 3), engine: readFileSync(join(runtimeDir, "llama", "VERSION"), "utf8").trim(),
-	promptDate: new Date().toLocaleDateString("sv-SE"), workspaceHash: "",
+	promptDate: new Date().toLocaleDateString("sv-SE"), workspaceHash: "", fixedWorkspace: args.has("workspace-key"),
 	contextOverride: process.env.INHOUSE_CONTEXT, tuning, harnessHash: "", results,
 };
 
@@ -182,7 +192,11 @@ async function benchModel(result: ModelResult) {
 			if (event.type === "extension_ui_request" && typeof event.id === "string") {
 				if (event.method === "notify") return;
 				if (event.method === "confirm" && task.confirm === "stop") {
-					void supervisor.stopReply(chatId).catch(() => active.settle());
+					measurement.expectStop();
+					void supervisor.stopReply(chatId).catch(() => {
+						measurement.issues.push("could not stop the pending action");
+						active.settle();
+					});
 					return;
 				}
 				let answer: DialogResponse = { cancelled: true };
@@ -274,6 +288,10 @@ async function benchModel(result: ModelResult) {
 				}
 
 				signal.throwIfAborted();
+				// A missing runtime invalidates the trial. Keep the last graded checkpoint for recovery.
+				if (m.issues.includes("agent stopped unexpectedly") && !existsSync(join(runtimeDir, "llama", "VERSION"))) {
+					throw new Error(`The local runtime disappeared during ${task.id}. Restore it and resume with --resume "${base}.json".`);
+				}
 				const metrics = m.metrics();
 				const changed = changes(before, filesIn(workspace));
 				const artifacts = inspectDocuments(workspace, task.checks, python);
@@ -312,13 +330,19 @@ async function main() {
 			workspace = fixed.path;
 		}
 		meta.workspaceHash = fingerprint(workspace);
-		mkdirSync(out, { recursive: true });
 		meta.suiteHash = prepare();
 		meta.harnessHash = fingerprint([readFileSync(__filename, "utf8"), [...filesIn(join(runtimeDir, "agent", "extensions"))].sort()]);
+		const checks = new Map(tasks.map((task) => [task.id, task.checks.length]));
+		if (args.has("plan")) {
+			// Validate fixtures and settings for both sides of a trial before loading any weights.
+			await new Promise<void>((done) => process.stdout.write(JSON.stringify({ meta, checks: [...checks] }), () => done()));
+			return;
+		}
+		mkdirSync(out, { recursive: true });
 		const resume = option("resume");
 		if (resume) {
 			const saved = JSON.parse(readFileSync(resolve(resume), "utf8"));
-			const restored = resumeExperiment(meta, saved, new Map(tasks.map((task) => [task.id, task.checks.length])));
+			const restored = resumeExperiment(meta, saved, checks);
 			results.splice(0, results.length, ...restored);
 			if (results.every((model) => model.outcomes.length === tasks.length * runs)) throw new Error("The checkpoint is already complete. Use bench:report to view it.");
 		}

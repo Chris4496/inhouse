@@ -3,6 +3,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import { errorKind, fingerprint, type Attempt } from "./evaluation.ts";
 import type { AgentEvent } from "../shared/types.ts";
 import { messageText } from "../shared/attachments.ts";
+import { isAbortMessage } from "../shared/interruption.ts";
 
 interface Generation {
 	turn: number;
@@ -38,6 +39,8 @@ export class Measurement {
 	confirmations = 0;
 	tools: Attempt[] = [];
 	issues: string[] = [];
+	/** Only an intentional Stop in this turn can excuse the provider's abort response. */
+	private requestedStop = false;
 	readonly generations: Generation[] = [];
 	private readonly toolStart = new WeakMap<Attempt, number>();
 	private generationStart?: number;
@@ -59,8 +62,13 @@ export class Measurement {
 
 	startTurn(): void {
 		this.turn++;
+		this.requestedStop = false;
 		this.reply = "";
 		this.resetGeneration();
+	}
+
+	expectStop() {
+		this.requestedStop = true;
 	}
 
 	private resetGeneration(now?: number) {
@@ -71,7 +79,7 @@ export class Measurement {
 	}
 
 	record(event: AgentEvent, now = Date.now()): void {
-		const message = event.message as { role?: string; stopReason?: string; usage?: { input?: number; output?: number; cacheRead?: number; totalTokens?: number } } | undefined;
+		const message = event.message as { role?: string; stopReason?: string; errorMessage?: string; usage?: { input?: number; output?: number; cacheRead?: number; totalTokens?: number } } | undefined;
 		switch (event.type) {
 			case "message_start":
 				if (message?.role === "assistant") this.resetGeneration(now);
@@ -93,7 +101,8 @@ export class Measurement {
 			case "message_end": {
 				if (message?.role !== "assistant") return;
 				this.providerTurns++;
-				if (message.stopReason === "error") this.issues.push("model request failed");
+				const cancelled = this.requestedStop && message.stopReason === "error" && isAbortMessage(message.errorMessage);
+				if (message.stopReason === "error" && !cancelled) this.issues.push("model request failed");
 				const usage = message.usage;
 				if (usage?.input !== undefined) this.inputTokens = (this.inputTokens ?? 0) + usage.input;
 				if (usage?.output !== undefined) this.outputTokens = (this.outputTokens ?? 0) + usage.output;
@@ -103,7 +112,7 @@ export class Measurement {
 				const rawToolTags = /<tool_call>|<arg_key>/.test(this.text);
 				if (rawToolTags) this.malformedCalls++;
 				this.generations.push({
-					turn: this.turn, stopReason: message.stopReason, rawToolTags, thinkingChars: this.thinkingChars,
+					turn: this.turn, stopReason: cancelled ? "aborted" : message.stopReason, rawToolTags, thinkingChars: this.thinkingChars,
 					textChars: this.text.length, input: usage?.input, output: usage?.output, cached: usage?.cacheRead,
 					elapsedMs: this.generationStart === undefined ? undefined : now - this.generationStart,
 					firstTokenMs: this.generationStart === undefined || this.generationFirst === undefined ? undefined : this.generationFirst - this.generationStart,
@@ -131,8 +140,12 @@ export class Measurement {
 				const tool = this.tools.findLast((entry) => entry.id === event.toolCallId && entry.isError === undefined &&
 					(event.toolName === undefined || event.toolName === entry.name));
 				if (!tool) return;
-				const result = event.result as { content?: unknown; details?: { verified?: boolean; path?: string } } | undefined;
+				const result = event.result as { content?: unknown; details?: { verified?: boolean; path?: string; warning?: string } } | undefined;
 				tool.isError = event.isError !== false || !result;
+				// A read can succeed with incomplete OCR or another batch available. Keep the signal, never the note text.
+				if (!tool.isError && tool.name === "read" && typeof result?.details?.warning === "string" && result.details.warning.trim()) {
+					tool.extractionNote = true;
+				}
 				if (!tool.isError && typeof result?.details?.path === "string") {
 					// Prefer the tool's actual destination over a model-supplied spelling. For example,
 					// macOS can expose a temporary workspace both as /var and /private/var.
@@ -181,6 +194,7 @@ export class Measurement {
 		return {
 			seconds: seconds(Date.now()) ?? 0, firstWordSeconds: seconds(this.firstWord), firstTokenSeconds: seconds(this.firstToken),
 			toolCalls: this.tools.length, toolErrors: this.tools.filter((tool) => tool.isError).length,
+			readsWithNotes: this.tools.filter((tool) => tool.extractionNote).length,
 			repeatedCalls, toolSeconds: durations.length ? durations.reduce((a, b) => a + b, 0) / 1000 : undefined,
 			providerTurns: this.providerTurns, inputTokens: this.inputTokens, outputTokens: this.outputTokens,
 			cachedTokens: this.cachedTokens, peakContext: this.peakContext, compactions: this.compactions,

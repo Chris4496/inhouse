@@ -12,12 +12,12 @@ interface AppTool {
 export const TOOL_CATALOG: readonly AppTool[] = [
 	{
 		name: "read", access: "file-or-web", extension: "enhanced-read.ts",
-		description: "Open a file, folder, PDF/Office document, or web address. Use all: true when the task needs the entire text, query to find a heading or phrase, or offset to continue. Cite the source and line numbers when needed.",
+		description: "Read a file, attachment, folder or URL. Add query to find a passage. Repeat the same read only if it offers more.",
 	},
 	{
 		name: "grep", access: "file", pathResolver: "builtin", extension: "grep.ts",
-		description: "Find matching text in files in the shared folder.",
-		fullDescription: "Find matching text in files. Without a path, search in the shared folder.",
+		description: "Search across text files in the shared folder. For attachments and documents use read with query.",
+		fullDescription: "Search across text files. For documents use read with query.",
 	},
 	{
 		name: "find", access: "file", pathResolver: "builtin", listing: true,

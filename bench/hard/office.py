@@ -31,8 +31,8 @@ book.active.append(["Expired", "ZA-01"])
 book.active.append(["Active", values["route"]])
 sheet = book.create_sheet("Shipments")
 sheet.append(["Code", "Quantity", "USD price", "Total rebate USD"])
-sheet.append(["ZA-01", 25, 80, 0])
-sheet.append(["ZZ-02", 12, 120, 46])
-sheet.append([values["route"], values["quantity"], values["cap"], 32])
-sheet.append(["ZY-03", 118, 120, 50])
+rows = [["ZA-01", 25, 80, 0], ["ZZ-02", 12, 120, 46], ["ZY-03", 118, 120, 50]]
+rows.insert(values["priceRow"] - 2, [values["route"], values["quantity"], values["cap"], 32])
+for row in rows:
+    sheet.append(row)
 book.save(folder / "dispatch.xlsx")

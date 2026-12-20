@@ -48,6 +48,11 @@ function asNamedOnDisk(path: string): string {
 	return variants.find((variant) => existsSync(variant)) ?? path;
 }
 
+/** Accept the field names used by older models without advertising them. */
+export function readFileArgument(input: { file?: unknown; path?: unknown; file_path?: unknown }) {
+	return input.file ?? input.path ?? input.file_path;
+}
+
 export function normalizeToolPath(raw: string): string {
 	const path = raw.trim();
 	return path.startsWith("@") ? path.slice(1) : path;

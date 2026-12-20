@@ -174,7 +174,7 @@ async function main(): Promise<void> {
 		});
 		for (const [index, word] of words.entries()) {
 			const file = `part-${index + 1}.txt`;
-			const part = await ask(`Use read with path "${file}" and no offset or limit. What is the code word in that file? Reply with the word only.`);
+			const part = await ask(`Read "${file}". What is the code word in that file? Reply with the word only.`);
 			expect(part.reply.toLowerCase().includes(word), `read the code word from ${file}`);
 		}
 		const long = await ask("List the eight code words from your previous replies, in order.");

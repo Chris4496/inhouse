@@ -79,6 +79,9 @@ function createHarness() {
 			handlers.before_agent_start({ type: "before_agent_start", messageType: "custom", message: {}, systemPrompt }, ctx),
 		execute: (toolName, input, signal) => tools.get(toolName).execute("test", input, signal, undefined, ctx),
 		call: (toolName, input) => handlers.tool_call({ type: "tool_call", toolCallId: "test", toolName, input }, ctx),
+		result: (input, text) => handlers.tool_result({
+			type: "tool_result", toolName: "read", input, content: [{ type: "text", text }], isError: false,
+		}, ctx),
 	};
 }
 
@@ -148,13 +151,17 @@ const tests = {
 	async "refuses paths outside it, including through .. and symlink-free absolute paths"() {
 		const guarded = createHarness();
 		assert.equal((await guarded.call("read", { path: "../secret.txt" })).block, true);
+		assert.equal((await guarded.call("read", { file: "../secret.txt", path: "notes.txt" })).block, true);
 		assert.equal((await guarded.call("ls", { path: temp })).block, true);
 		assert.equal((await guarded.call("write", { path: join(temp, "new.txt"), content: "x" })).block, true);
 	},
 	async "attached files are readable but not writable"() {
 		setAccess({ roots: [workspace], files: [join(temp, "secret.txt")], web: true });
 		const guarded = createHarness();
-		assert.equal(await guarded.call("read", { path: join(temp, "secret.txt") }), undefined);
+		assert.equal(await guarded.call("read", { file: join(temp, "secret.txt"), query: "Appendix" }), undefined);
+		const search = await guarded.call("grep", { path: join(temp, "secret.txt"), pattern: "Appendix" });
+		assert.equal(search.block, true);
+		assert.match(search.reason, /read with file and query/);
 		assert.equal((await guarded.call("write", { path: join(temp, "secret.txt"), content: "x" })).block, true);
 		setAccess({ roots: [workspace], files: [], web: true });
 	},
@@ -443,13 +450,34 @@ const tests = {
 		assert.equal(guarded.state.aborted, true);
 		assert.equal(guarded.state.notices.length, 1);
 	},
-	async "the same call a third time is refused"() {
+	async "repeating an advancing read or reading changed content keeps the tools available"() {
 		const guarded = createHarness();
 		guarded.start();
-		assert.equal(await guarded.call("read", { path: "notes.txt" }), undefined);
-		assert.equal(await guarded.call("read", { path: "notes.txt" }), undefined);
-		assert.match((await guarded.call("read", { path: "notes.txt" })).reason, /already tried/);
-		assert.equal(await guarded.call("read", { path: "notes.txt", offset: 10 }), undefined);
+		const input = { file: "notes.txt" };
+		for (const text of ["a", "b", "c", "c", "c", "d", "d", "d", "e"]) {
+			assert.equal(await guarded.call("read", input), undefined);
+			guarded.result(input, text);
+		}
+		assert.deepEqual(guarded.state.activeTools, ALL_TOOLS);
+	},
+	async "a cycle of old results gets a hint, then stops until a new request"() {
+		const guarded = createHarness();
+		guarded.start();
+		const result = (file) => guarded.result({ file }, `Source: ${file}\n\n1│Total: 30\n\n[Showing lines 1-1 of 1.]`);
+		result("a");
+		result("b");
+		result("a");
+		const hint = result("b");
+		assert.match(hint.content[0].text, /different approach/);
+		assert.equal(hint.details.values[0].value, "30");
+		assert.deepEqual(guarded.state.activeTools, ALL_TOOLS);
+		assert.match(result("a").content[0].text, /Tools are off/);
+		guarded.startCustom();
+		assert.deepEqual(guarded.state.activeTools, []);
+		assert.equal((await guarded.call("read", { file: "b" })).block, true);
+		guarded.start();
+		assert.deepEqual(guarded.state.activeTools, ALL_TOOLS);
+		assert.equal(result("a").content, undefined);
 	},
 	async "a request is limited to 25 tool calls"() {
 		const guarded = createHarness();

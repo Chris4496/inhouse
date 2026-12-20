@@ -19,6 +19,7 @@
  * before each request and when a setting changes. It is read on every tool call.
  */
 
+import { createHash } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, sep } from "node:path";
@@ -29,7 +30,7 @@ import { extractedValues, extractionNote, passages } from "./documents/records.t
 import { registerWriter } from "./documents/write.ts";
 import { fileRevision } from "./read-cache.ts";
 import { isPrivateHost } from "./net-address.ts";
-import { canonical, MAX_LIST_ENTRIES, normalizeToolPath, resolveBuiltinToolPath, resolveToolPath } from "./paths.ts";
+import { canonical, MAX_LIST_ENTRIES, normalizeToolPath, readFileArgument, resolveBuiltinToolPath, resolveToolPath } from "./paths.ts";
 import { isInside, refusalFor } from "./protect.ts";
 import { TOOL_CATALOG, toolsFor } from "./tool-catalog.ts";
 
@@ -37,8 +38,9 @@ import { TOOL_CATALOG, toolsFor } from "./tool-catalog.ts";
 const MAX_REFUSALS = 3;
 /** Refusals after which the reply is stopped outright, if switching tools off did not end it. */
 const HARD_STOP_REFUSALS = 6;
-/** Times the exact same call may run within one request. */
-const MAX_IDENTICAL_CALLS = 2;
+/** Consecutive results that have already been seen in this request. */
+const MAX_STALE_RESULTS = 3;
+const STALLED = "No new results. Tools are off for this reply. Answer from the available evidence and state any gaps.";
 /** Tool calls allowed per request. */
 const MAX_CALLS = 25;
 /** What the user can do in the app; the model should pass this on instead of suggesting a terminal. */
@@ -93,7 +95,8 @@ export default function (pi: ExtensionAPI) {
 	let lastRequest: number | undefined;
 	let calls = 0;
 	let refusals = 0;
-	let seen = new Map<string, number>();
+	const seen = new Set<string>();
+	let stale = 0;
 
 	// Every user message starts with a fresh budget and the right tool set. This
 	// runs before the request is assembled; by "agent_start" the tool list for
@@ -111,15 +114,19 @@ export default function (pi: ExtensionAPI) {
 			trashTool.reset();
 			calls = 0;
 			refusals = 0;
-			seen = new Map();
+			seen.clear();
+			stale = 0;
 		}
-		const active = access.answerNow ? [] : toolsFor(access.web).filter((tool) => !subset || subset.includes(tool.name));
+		const disabled = access.answerNow || stale >= MAX_STALE_RESULTS || refusals >= MAX_REFUSALS || calls >= MAX_CALLS;
+		const active = disabled ? [] : toolsFor(access.web).filter((tool) => !subset || subset.includes(tool.name));
 		pi.setActiveTools(active.map((tool) => tool.name));
 		const descriptions = active.map((tool) => `- ${tool.name}: ${access.full ? tool.fullDescription ?? tool.description : tool.description}`);
 		if (!access.web) descriptions.push(SEARCH_OFF_LINE);
 		let systemPrompt = event.systemPrompt.replace("{{tools}}", descriptions.join("\n"));
 		if (access.answerNow) {
 			systemPrompt += "\n\nThe user clicked Answer now and canceled the remaining steps. Give the final answer directly using the conversation and completed tool results. State what remains uncertain. All tools are unavailable for this reply.";
+		} else if (disabled) {
+			systemPrompt += "\n\nTools are off for this reply. Answer from the available evidence and state any gaps.";
 		}
 		let message: { customType: string; content: string; display: false } | undefined;
 
@@ -148,9 +155,23 @@ export default function (pi: ExtensionAPI) {
 	// Details live in the same local session as the read result. Do not add
 	// duplicate text to the model context or a separate cross-chat database.
 	pi.on("tool_result", (event, ctx) => {
-		if (event.toolName !== "read" || event.isError) return;
-		const raw = event.input.path;
-		if (typeof raw !== "string" || /^https?:/i.test(normalizeToolPath(raw))) return;
+		// A repeated read can advance. A cycle can also revisit several old results.
+		// Keep only fingerprints, excluding call IDs and the guidance we add below.
+		const target = event.toolName === "read" ? readFileArgument(event.input) : Object.entries(event.input).sort(([a], [b]) => a.localeCompare(b));
+		const key = createHash("sha256").update(JSON.stringify([event.toolName, target, event.isError, event.content])).digest("hex");
+		if (stale < MAX_STALE_RESULTS) stale = seen.has(key) ? stale + 1 : 0;
+		seen.add(key);
+		const stalled = stale >= MAX_STALE_RESULTS;
+		if (stalled) pi.setActiveTools([]);
+		const hint = { type: "text" as const, text: stalled ? STALLED : "These results repeat earlier work. Answer now or try a different approach." };
+		const guidance = stale >= MAX_STALE_RESULTS - 1 ? {
+			// Keep refusal reasons first and successful read coverage footers last.
+			content: event.isError ? [...event.content, hint] : [hint, ...event.content],
+			structuredContent: event.structuredContent,
+		} : undefined;
+		if (event.toolName !== "read" || event.isError) return guidance;
+		const raw = readFileArgument(event.input);
+		if (typeof raw !== "string" || /^https?:/i.test(normalizeToolPath(raw))) return guidance;
 		const text = event.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n");
 		const details = event.details && typeof event.details === "object" ? event.details : {};
 		const rows = passages(text);
@@ -158,20 +179,16 @@ export default function (pi: ExtensionAPI) {
 		const warning = [("warning" in details && details.warning), extractionNote(text)].filter(Boolean).join(" ");
 		let path: string | undefined;
 		try { path = resolveToolPath(raw, ctx.cwd); } catch { /* Removed since the read. */ }
-		return { details: { ...details, path, warning: warning || undefined, values: values.length ? values : undefined } };
+		return { ...guidance, details: { ...details, path, warning: warning || undefined, values: values.length ? values : undefined } };
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
 		const access = loadAccess();
 		if (access.answerNow) return { block: true, reason: "Answer directly from the conversation. Tools are disabled for this reply." };
 		calls++;
-		const signature = `${event.toolName} ${JSON.stringify(event.input)}`;
-		const repeats = (seen.get(signature) ?? 0) + 1;
-		seen.set(signature, repeats);
-
 		let refusal: Refusal | undefined;
 		if (calls > MAX_CALLS) refusal = { block: true, reason: "This request has used too many steps." };
-		else if (repeats > MAX_IDENTICAL_CALLS) refusal = { block: true, reason: "You already tried exactly this. Repeating it will not help." };
+		else if (stale >= MAX_STALE_RESULTS) refusal = { block: true, reason: STALLED };
 		else refusal = await check(event, ctx, access);
 		if (!refusal) return undefined;
 
@@ -200,7 +217,8 @@ export default function (pi: ExtensionAPI) {
 		if (tool.listing) {
 			input.limit = Math.min(typeof input.limit === "number" && input.limit > 0 ? input.limit : MAX_LIST_ENTRIES, MAX_LIST_ENTRIES);
 		}
-		const rawPath = typeof input.path === "string" && input.path ? input.path : ".";
+		const target = event.toolName === "read" ? readFileArgument(input) : input.path;
+		const rawPath = typeof target === "string" && target ? target : ".";
 
 		const normalized = normalizeToolPath(rawPath);
 		if (/^https?:\/\//i.test(normalized)) {
@@ -227,6 +245,9 @@ export default function (pi: ExtensionAPI) {
 		const roots = access.roots.map(canonical);
 		const refusal = refusalFor(path, access, { write: tool.change !== undefined, attachable: tool.access === "file-or-web" });
 		if (refusal && "outside" in refusal) {
+			if (event.toolName === "grep" && access.files.some((file) => canonical(file) === path)) {
+				return { block: true, reason: "To search this attachment, use read with file and query." };
+			}
 			return {
 				block: true,
 				reason: `"${rawPath}" is outside the folder the user shared, so it cannot be opened. Only ${ctx.cwd} and attached files are available. ${USER_OPTIONS}`,

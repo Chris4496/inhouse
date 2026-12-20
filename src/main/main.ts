@@ -2,6 +2,7 @@ import { existsSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { rename, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join } from "node:path";
+import { OPENABLE } from "../shared/file-types.ts";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerSaveBlocker, shell } from "electron";
 import { Updates } from "../core/updates.ts";
 import { Supervisor } from "../core/supervisor.ts";
@@ -25,19 +26,6 @@ const windowBackground = () => (nativeTheme.shouldUseDarkColors ? "#141413" : "#
 function applyTheme(theme: Theme): void {
 	nativeTheme.themeSource = FORCED_THEME ?? theme;
 }
-
-/**
- * File types "Open" hands to their app. Anything else is shown in Finder
- * instead: some files run commands when opened (.terminal, .command,
- * .webloc and the like), and the assistant can save files of any type.
- */
-const OPENABLE = new Set(
-	[
-		"txt", "md", "markdown", "rtf", "csv", "tsv", "json", "log",
-		"pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "pages", "numbers", "key",
-		"png", "jpg", "jpeg", "gif", "webp", "heic", "tif", "tiff", "bmp",
-	].map((extension) => `.${extension}`),
-);
 
 /** A path as the assistant may write it, with ~ for the home folder. */
 function expandHome(path: string): string {

@@ -33,9 +33,19 @@ export function percentile(numbers: number[], fraction: number): number | undefi
 	return low + (high - low) * (index - Math.floor(index));
 }
 
+export function workload({ tasks, runs }: { tasks: string[]; runs: number }) {
+	return `${tasks.length} task${tasks.length === 1 ? "" : "s"} × ${runs} run${runs === 1 ? "" : "s"}`;
+}
+
+/** Older reports did not record extraction notes. An unknown count is different from zero. */
+export function readsWithNotes(items: Outcome[]) {
+	if (items.some((item) => !Number.isSafeInteger(item.readsWithNotes))) return undefined;
+	return items.reduce((sum, item) => sum + item.readsWithNotes, 0);
+}
+
 export function report(meta: { suite: string; runs: number; tasks: string[]; results: ModelResult[]; label: string; seed?: number; memoryGiB: number; tuning?: Record<string, unknown> }) {
 	const { suite, tasks, results, runs, label, seed, memoryGiB } = meta;
-	const lines = [`# Inhouse benchmark · ${suite}`, "", `${label} · ${tasks.length} tasks · ${runs} runs · ${memoryGiB} GB${seed !== undefined ? ` · seed ${seed}` : ""}`, ""];
+	const lines = [`# Inhouse benchmark · ${suite}`, "", `${label} · ${workload(meta)} · ${memoryGiB} GiB${seed !== undefined ? ` · seed ${seed}` : ""}`, ""];
 	if (meta.tuning) lines.push(`Inference ${JSON.stringify(meta.tuning)}`, "");
 	for (const entry of results.filter((model) => model.skipped)) lines.push(`${entry.name} skipped (${entry.skipped})`, "");
 	const ran = results.filter((model) => model.outcomes.length);
@@ -76,6 +86,9 @@ export function report(meta: { suite: string; runs: number; tasks: string[]; res
 	row("Median tool calls", (items) => stats(items, (item) => item.toolCalls));
 	row("Repeated calls", (items) => String(sum(items, (item) => item.repeatedCalls)));
 	row("Failed or declined calls", (items) => String(sum(items, (item) => item.toolErrors)));
+	if (ran.some((model) => readsWithNotes(model.outcomes) !== undefined)) {
+		row("Reads with extraction notes", (items) => String(readsWithNotes(items) ?? "—"));
+	}
 	row("Missing or unexpected workspace changes", (items) => String(items.filter((item) =>
 		item.failed.some((reason) => reason === "no files changed" || reason.startsWith("only changed "))).length));
 	row("Length cutoffs", (items) => String(sum(items, (item) => item.cuts)));
@@ -110,6 +123,9 @@ export function report(meta: { suite: string; runs: number; tasks: string[]; res
 			return `${passes(sample)} · ${stats(sample, (item) => item.seconds, "s")} · ${stats(sample, (item) => item.providerTurns)} turns`;
 		});
 	}
+	const noted = ran.flatMap((model) => model.outcomes.filter((item) => item.readsWithNotes > 0).map((item) =>
+		`- **${model.name}**, ${item.task}, run ${item.run} — ${item.readsWithNotes} read${item.readsWithNotes === 1 ? "" : "s"} with notes`));
+	if (noted.length) lines.push("", "## Document extraction notes", "", ...noted);
 	lines.push("", "## Unmet checks", "");
 	const failures = ran.flatMap((model) => model.outcomes.filter((item) => !item.passed).map((item) =>
 		`- **${model.name}**, ${item.task}, run ${item.run} — ${[...item.failed, ...(item.jsonIssues ?? []).map(explainJson)].join(" · ")}`));

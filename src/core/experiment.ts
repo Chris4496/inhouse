@@ -19,6 +19,7 @@ export interface Experiment {
 	memoryGiB: number;
 	contextOverride?: string;
 	workspaceHash?: string;
+	fixedWorkspace?: boolean;
 	promptDate?: string;
 	harnessHash: string;
 	tuning?: Record<string, unknown>;
@@ -46,6 +47,10 @@ export function indexOutcomes(run: Experiment, model: ModelResult, partial = fal
 
 /** Compare the serialized settings, including all configured models, before reusing any work. */
 export function resumeExperiment(current: Experiment, saved: Experiment, checks: Map<string, number>): ModelResult[] {
+	if ((current.fixedWorkspace || saved.fixedWorkspace) &&
+		(!current.fixedWorkspace || !saved.fixedWorkspace || !current.workspaceHash || current.workspaceHash !== saved.workspaceHash)) {
+		throw new Error("Cannot resume with a different fixed workspace. Use the same --workspace-key and temporary folder.");
+	}
 	for (const field of ["scoringVersion", "suite", "seed", "suiteHash", "tasks", "runs", "timeoutSeconds",
 		"platform", "arch", "engine", "memoryGiB", "contextOverride", "harnessHash"] as const) {
 		if (!isDeepStrictEqual(current[field], saved[field])) throw new Error(`Cannot resume with different ${field}.`);

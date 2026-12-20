@@ -33,8 +33,8 @@ const api = {
 };
 const context = { cwd: job, model: { input: ["text"] }, hasUI: true, ui: { confirm: async () => true } };
 const load = async (name) => (await jiti.import(join(agent, "extensions", name), { default: true }))(api);
-const read = async (path, options = {}) => {
-	const result = await tools.get("read").execute("read", { path, ...options }, undefined, undefined, context);
+const read = async (file, options = {}, ctx = context) => {
+	const result = await tools.get("read").execute("read", { file, ...options }, undefined, undefined, ctx);
 	return result.content.map((part) => part.text).join("\n");
 };
 try {
@@ -56,8 +56,10 @@ c.drawImage(ImageReader(pic), 0, 40, 450, 115)
 c.showPage()
 c.save()
 c = Canvas("pages.pdf")
-for i in range(1, 28):
+for i in range(1, 41):
     c.drawString(24, 400, f"Reference number {i}")
+    if i == 1: c.drawString(24, 360, "See page 3 for the next task.")
+    if i == 39: c.drawString(24, 350, "Appendix: deadlines")
     c.showPage()
 c.save()
 w = Workbook()
@@ -68,8 +70,12 @@ w.active.append(['Total', '=SUM(B2:B2)'])
 s = w.create_sheet("Items")
 s.append(['First', None, 'Third'])
 w.save('data.xlsx')
+w = Workbook(write_only=True)
+s = w.create_sheet("Accounts")
+for i in range(5002): s.append([f'Item {i}'])
+w.save("large.xlsx")
 `);
-	const mixed = await read("mixed.pdf", { all: true });
+	const mixed = await read("mixed.pdf");
 	assert.match(mixed, /Page 1[\s\S]*Invoice cover sheet/);
 	if (process.platform === "win32" && !mixed.includes("7420")) {
 		// Windows Server images may have no OCR language pack. An explicit warning is required.
@@ -79,25 +85,45 @@ w.save('data.xlsx')
 		assert.match(mixed, /Page 2 \(OCR\)[\s\S]*7420/);
 		console.log("PASS the scanned page of a mixed PDF is recognized");
 	}
-	const first = await read("pages.pdf", { all: true });
-	assert.match(first, /Continue with page=26/);
-	assert.doesNotMatch(first, /Reference number 26/);
-	assert.match(await read("pages.pdf", { page: 26 }), /## Page 27[\s\S]*Reference number 27/);
+	const first = await read("pages.pdf");
+	assert.match(first, /Reference number 1[\s\S]*Reference number 40/);
+	assert.doesNotMatch(first, /Continue with|offset=|page=|Excerpts only/);
 	assert.match(await read("pages.pdf", { query: "number 14" }), /Heading \(line \d+\): Page 14/);
-	await assert.rejects(read("pages.pdf", { page: 35 }), /outside/);
+	const appendix = await read("pages.pdf", { query: "Appendix" });
+	assert.match(appendix, /Page 39[\s\S]+Appendix: deadlines/);
+	assert.doesNotMatch(appendix, /Reference number 40|offset=|page=/);
+	const exact = await read("pages.pdf", { query: "page 3" });
+	assert.match(exact, /## Page 3\n/);
+	assert.doesNotMatch(exact, /## Page 30|## Page 4\n|See page 3/);
+	assert.match(await read("pages.pdf", { query: "page 45" }), /No matching line/);
+	const limited = await read("pages.pdf", {}, { ...context, getContextUsage: () => ({ tokens: 7000, contextWindow: 8192 }) });
+	assert.match(limited, /Showing lines 1-\d+ of \d+\. Repeat this read/);
+	const rest = await read("pages.pdf");
+	assert.match(rest, /Reference number 40[\s\S]+End of results/);
+	assert.deepEqual([limited, rest].flatMap((part) => [...part.matchAll(/^(\d+)│/gm)].map((m) => m[1])),
+		[...first.matchAll(/^(\d+)│/gm)].map((m) => m[1]));
+	assert.doesNotMatch(limited, /offset=|page=/);
+	assert.match(await read("large.xlsx", { query: "Item 5001" }), /Sheet: Accounts[\s\S]*A5002: Item 5001/);
 	const sheet = await read("data.xlsx");
 	assert.match(sheet, /Sheet: Sales[\s\S]*B2: 123.45[\s\S]*B3: =SUM\(B2:B2\)/);
 	assert.match(sheet, /Sheet: Items[\s\S]*C1: Third/);
-	console.log("PASS PDF paging, extraction notes, and spreadsheet coordinates");
+	console.log("PASS one-call PDF reads, bounded excerpts, exact page queries and searches across 5,000 spreadsheet rows");
 	writeFileSync(join(job, "bulk.txt"), `${(`${"a".repeat(85)}\r\n`).repeat(260000)}## Results\nFinal route confirmed\n`);
 	const passage = await read("bulk.txt", { query: "route confirmed" });
 	assert.match(passage, /Heading \(line 260001\): Results/);
 	assert.match(passage, /260002│Final route confirmed/);
-	assert.match(passage, /of 260003/);
-	assert.match(await read("bulk.txt", { offset: 260002, limit: 1 }), /260002│Final route confirmed/);
+	assert.match(passage, /Matching lines 1-1 of 1/);
+	assert.match(await read("bulk.txt"), /Showing lines 1-\d+ of 260003\. Repeat this read/);
 	writeFileSync(join(job, "huge-line.txt"), `${"a".repeat(2_000_000)}\nEnd`);
 	assert.match(await read("huge-line.txt", { query: "missing" }), /Only its beginning was inspected/);
-	assert.match(await read("huge-line.txt", { offset: 2 }), /2│End/);
+	assert.match(await read("huge-line.txt", { query: "End" }), /2│End/);
+	writeFileSync(join(job, "wide.txt"), `${"費".repeat(6000)}Midpoint marker${"費".repeat(5000)}`);
+	const wide = await read("wide.txt", { query: "midpoint" });
+	assert.match(wide, /Midpoint marker/);
+	assert.doesNotMatch(wide, /\uFFFD/);
+	assert.ok(Buffer.byteLength(wide) < 9000);
+	writeFileSync(join(job, "ligatures.txt"), `${"ﬃ".repeat(6000)}Midpoint marker`);
+	assert.match(await read("ligatures.txt", { query: "midpoint" }), /Midpoint marker/);
 	console.log("PASS streaming 22 MB of text, line numbers near EOF and warnings for oversized lines");
 
 	await load("guard.ts");
