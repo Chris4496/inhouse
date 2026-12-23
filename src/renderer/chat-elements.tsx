@@ -157,6 +157,7 @@ function failureNote(item: ToolItem): string | undefined {
 	const note = item.note?.split("\n")[0];
 	if (!note) return undefined;
 	if (note.includes("outside the folder the user shared")) return "That is outside the folder you shared, so the assistant can’t open it.";
+	if (note.includes("No folder is open in this chat")) return "No folder is open in this chat.";
 	if (note.includes("Web access is switched off")) return "Web access is off.";
 	return note.length > 200 ? `${note.slice(0, 200)}…` : note;
 }

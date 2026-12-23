@@ -15,6 +15,7 @@ export function toolPath(item: ToolItem, workspace: string) {
 
 function workspacePath(path: string, workspace: string) {
 	if (!path || /^(?:[/\\]|~(?:[/\\]|$)|[a-z]:[/\\]|https?:\/\/)/i.test(path)) return path;
+	if (!workspace) return path;
 	const base = workspace.replace(/[/\\]+$/, "");
 	const sep = workspace.includes("\\") ? "\\" : "/";
 	return `${base}${sep}${path.replace(/^\.[/\\]/, "")}`;

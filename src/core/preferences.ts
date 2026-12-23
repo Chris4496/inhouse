@@ -8,7 +8,7 @@ export function loadPreferences(file: string, defaults: Settings, isDirectory: (
 		const saved = JSON.parse(readFileSync(file, "utf8")) as Partial<Settings>;
 		const fullAccess = saved.fullAccess === true && saved.rememberFullAccess === true;
 		return {
-			workspace: typeof saved.workspace === "string" && isDirectory(saved.workspace) ? saved.workspace : defaults.workspace,
+			workspace: saved.workspace === null ? null : typeof saved.workspace === "string" && isDirectory(saved.workspace) ? saved.workspace : defaults.workspace,
 			theme: saved.theme === "light" || saved.theme === "dark" ? saved.theme : "system",
 			model: typeof saved.model === "string" ? saved.model : defaults.model,
 			web: saved.web === true,

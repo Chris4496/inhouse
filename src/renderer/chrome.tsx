@@ -223,7 +223,7 @@ export function SettingsMenu(props: { onUpdates(): void; onModels(): void; theme
 }
 
 const helpEntries = [
-	{ icon: <FolderIcon />, title: "Choose a folder", text: "Pick a working folder below the message box before you start. Inhouse asks before replacing files or moving them to the trash." },
+	{ icon: <FolderIcon />, title: "Folders are optional", text: "Start chatting right away, or pick a working folder below the message box before you start. Inhouse asks before replacing files or moving them to the trash." },
 	{ icon: <FileTextIcon />, title: "Check the sources", text: "Use + or drop files into the chat. Follow a citation to its saved passage, or expand activity above a reply to see what was opened and saved." },
 	{ icon: <GlobeIcon />, title: "Control web access", text: "Use the lock or globe in the message box to switch web access on or off. Queries can include file details. The setting applies across chats." },
 	{ icon: <LockIcon />, title: "Keep control of your files", text: "Inhouse can use your shared folder and attachments. Full access in Settings also lets it work in other folders." },
@@ -345,34 +345,38 @@ function useMenuPlacement(open: boolean, root: { current: HTMLDivElement | null 
 	return { menu, placement };
 }
 
-export function ProjectPicker(props: { workspace: string; recent: string[]; disabled: boolean; platform: AppPlatform }) {
+export function ProjectPicker(props: { workspace: string | null; recent: string[]; disabled: boolean; platform: AppPlatform }) {
 	const [open, setOpen] = useState(false);
 	const root = useDismiss(open, setOpen);
 	const copy = platformCopy(props.platform);
+	const others = props.recent.filter((folder) => folder !== props.workspace).slice(0, 6);
 
-	const { menu, placement } = useMenuPlacement(open, root, props.recent.length);
+	const { menu, placement } = useMenuPlacement(open, root, others.length + (props.workspace ? 3 : 1));
 
 	const choose = (action: () => Promise<void>) => {
 		setOpen(false);
 		void action();
 	};
-	const others = props.recent.filter((folder) => folder !== props.workspace).slice(0, 6);
 
 	const menuItem = "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-hover";
 	return (
 		<div className="relative min-w-0 max-w-[260px]" ref={root}>
 			<button
 				type="button"
-				className={cn(ghostButton, "flex max-w-full items-center gap-1.5 !text-fg")}
+				className={cn(ghostButton, "flex max-w-full items-center gap-1.5", props.workspace ? "!text-fg" : undefined)}
 				data-testid="project-button"
 				aria-haspopup="menu"
 				aria-expanded={open}
 				disabled={props.disabled}
-				title={`The assistant can read and save files in ${props.workspace}`}
+				title={
+					props.workspace
+						? `The assistant can read and save files in ${props.workspace}`
+						: "No folder open. Click to choose a folder the assistant can read and save files in."
+				}
 				onClick={() => setOpen((value) => !value)}
 			>
 				<FolderIcon />
-				<span className="truncate">{fileName(props.workspace) || "Choose folder"}</span>
+				<span className="truncate">{props.workspace ? fileName(props.workspace) : "No folder"}</span>
 				<ChevronIcon />
 			</button>
 			{open && (
@@ -386,8 +390,14 @@ export function ProjectPicker(props: { workspace: string; recent: string[]; disa
 					data-testid="project-menu"
 					ref={menu}
 				>
-					<p className="px-2 pt-1 text-[0.78rem] text-muted">The assistant works in this folder</p>
-					<p className="px-2 pb-1 [overflow-wrap:anywhere]">{props.workspace}</p>
+					{props.workspace ? (
+						<>
+							<p className="px-2 pt-1 text-[0.78rem] text-muted">The assistant works in this folder</p>
+							<p className="px-2 pb-1 [overflow-wrap:anywhere]">{props.workspace}</p>
+						</>
+					) : (
+						<p className="px-2 py-1 text-[0.78rem] text-muted">No folder open. You can chat, search the web, and attach files, or choose a folder below.</p>
+					)}
 					{others.length > 0 && <hr className="my-1.5 border-line" />}
 					{others.map((folder) => (
 						<button type="button" role="menuitem" className={menuItem} key={folder} title={folder} onClick={() => choose(() => window.desk.setWorkspace(folder))}>
@@ -397,11 +407,24 @@ export function ProjectPicker(props: { workspace: string; recent: string[]; disa
 					))}
 					<hr className="my-1.5 border-line" />
 					<button type="button" role="menuitem" className={menuItem} onClick={() => choose(() => window.desk.chooseWorkspace())}>
-						Choose another folder…
+						{props.workspace ? "Choose another folder…" : "Choose a folder…"}
 					</button>
-					<button type="button" role="menuitem" className={menuItem} onClick={() => choose(() => window.desk.openWorkspace())}>
-						Show in {copy.fileManager}
-					</button>
+					{props.workspace && (
+						<>
+							<button type="button" role="menuitem" className={menuItem} onClick={() => choose(() => window.desk.openWorkspace())}>
+								Show in {copy.fileManager}
+							</button>
+							<button
+								type="button"
+								role="menuitem"
+								className={menuItem}
+								data-testid="clear-workspace"
+								onClick={() => choose(() => window.desk.setWorkspace(null))}
+							>
+								Close folder
+							</button>
+						</>
+					)}
 				</div>
 			)}
 		</div>

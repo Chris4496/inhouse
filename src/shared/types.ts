@@ -86,8 +86,8 @@ export interface UpdateState {
 export interface Settings {
 	/** Check GitHub for signed releases and download them at startup. Opt-in and separate from Search. */
 	autoUpdates: boolean;
-	/** Folder the assistant may read and write. */
-	workspace: string;
+	/** Folder the assistant may read and write, or null when no folder is open. */
+	workspace: string | null;
 	/** Web tools are opt-in. This choice survives restarts. */
 	web: boolean;
 	theme: Theme;
@@ -110,8 +110,8 @@ export interface ChatSummary {
 	/** Session file, once the chat has been saved. */
 	path?: string;
 	title: string;
-	/** Folder the chat is held in. */
-	cwd: string;
+	/** Folder the chat is held in, or null when started without a folder. */
+	cwd: string | null;
 	modified: number;
 	/** The assistant is working on a reply right now. */
 	running: boolean;
@@ -136,8 +136,8 @@ export interface ChatList {
 	chats: ChatSummary[];
 	/** Live id of the chat on screen. */
 	foreground?: string;
-	/** Folder of the chat on screen. */
-	foregroundCwd: string;
+	/** Folder of the chat on screen, or null when started without a folder. */
+	foregroundCwd: string | null;
 	/** Files explicitly granted in the active chat, independent of transcript text. */
 	grants: string[];
 }
@@ -226,8 +226,8 @@ export interface DeskApi {
 	/** The path of a file dropped on the window; a message may then attach it. */
 	pathForFile(file: File): string;
 	chooseWorkspace(): Promise<void>;
-	/** Switches to a folder used by an earlier chat. */
-	setWorkspace(path: string): Promise<void>;
+	/** Switches to a folder used by an earlier chat, or clears the folder when null. */
+	setWorkspace(path: string | null): Promise<void>;
 	setWeb(enabled: boolean): Promise<void>;
 	setTheme(theme: Theme): Promise<void>;
 	/** Turning it on asks the user to confirm first. */

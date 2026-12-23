@@ -50,7 +50,7 @@ The picker under the message box lists compatible models, including smaller tier
 
 Press Cmd/Ctrl+K to search chat titles, folders and message text, even when the sidebar is closed. Use the arrow keys to move through results and Enter to open a chat. **Recent** groups chats by date and **Folders** groups them by workspace. Use Tab to reach pin, rename and delete. Manual names take priority over background title generation. Press Cmd/Ctrl+F to find text in the current conversation, including older turns. Long conversations load in pages of 24 user turns.
 
-The folder picker sets the workspace for new chats. Each chat retains its original folder. Drafts and pending attachments are kept separately in memory until you quit. The app remembers files granted to each conversation after a message is accepted. Reattach a file if it came from a chat saved before grant tracking.
+The folder picker is optional: new chats can start without a folder, or in a folder you choose. Each chat retains its original folder (or no-folder state). Drafts and pending attachments are kept separately in memory until you quit. The app remembers files granted to each conversation after a message is accepted. Reattach a file if it came from a chat saved before grant tracking.
 
 One chat can reply at a time. Read another chat while it works and use **Needs you** to return for a decision. The magnifying glass in the title bar searches the current chat. Enter and Shift+Enter move between matches. Escape returns to the message box. The circular arrow beside Copy regenerates a reply. Edit, retry and regenerate send a new message in the same chat, preserving previous replies and the current draft. Requests involving file changes open for review before resubmission.
 
@@ -79,7 +79,7 @@ File status comes from recorded saves and deletions. If an operation fails or is
 pi has no permission system, so `agent/extensions/guard.ts` is the boundary:
 
 - Tools are limited to `read`, `grep`, `find`, `ls`, `write`, `delete`, `search`, `calculate` and `ask`. There is no shell.
-- File tools work only inside the shared folder (default `~/Documents/Inhouse`) and on files the user attached.
+- File tools work only inside the shared folder (if one is open) and on files the user attached. Without a folder open, file browsing and saving tools are disabled unless Full access is on.
 - Replacing an existing file asks the user first.
 - `delete` (`agent/extensions/delete.ts`) moves a file or folder to the Trash / Recycle Bin through the OS (`native/trash.swift` on macOS, `native/trash.cs` on Windows), and every delete asks the user first. The shared folder itself, the folders that hold it, the home folder and the folders directly in it cannot be deleted, and attached files can only be read.
 - Full access requires system confirmation and expires when you quit unless you explicitly choose to remember it. It lets file tools leave the shared folder. Still refused: reading or saving hidden files and folders (where tools keep keys, tokens and shell history), `~/Library` (except iCloud Drive and other cloud drives), `~/AppData`, and `.env` files; and saving anywhere outside the home folder and external/data drives, or inside an app bundle. There is still no shell.

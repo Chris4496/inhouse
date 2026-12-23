@@ -8,7 +8,7 @@ const TITLE_LENGTH = 80;
 export interface SavedChat {
 	path: string;
 	title: string;
-	cwd: string;
+	cwd: string | null;
 	modified: number;
 }
 

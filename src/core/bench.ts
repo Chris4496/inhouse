@@ -67,7 +67,7 @@ if (instructions !== undefined && (!instructions || instructions.length > 4000 |
 	throw new Error("Provide 1 to 4,000 characters of plain text in --instructions.");
 }
 const maxContinuations = integer("max-continuations", 3, 0, 3);
-const allowed = toolsFor(false).map((tool) => tool.name);
+const allowed = toolsFor({ web: false, roots: ["."], files: [], full: false }).map((tool) => tool.name);
 const requested = option("tools")?.split(",");
 if (requested && (requested.some((tool) => !allowed.includes(tool)) || new Set(requested).size !== requested.length)) {
 	throw new Error(`Choose distinct local --tools from ${allowed.join(",")}. Web access is disabled.`);

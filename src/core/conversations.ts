@@ -13,7 +13,7 @@ export interface LiveChat {
 	agent: Agent;
 	/** Settles once the assistant has started; a message sent sooner waits for it. */
 	ready: Promise<void>;
-	cwd: string;
+	cwd: string | null;
 	accessFile: string;
 	/** Files the user attached in this chat; readable in addition to its folder. */
 	attached: Set<string>;
@@ -59,15 +59,15 @@ export class Conversations {
 	private titling?: AbortController;
 	private titlingPath?: string;
 
-	constructor(dataDir: string, live: ReadonlyMap<string, LiveChat>, changed: () => void) {
+	constructor(dataDir: string, live: ReadonlyMap<string, LiveChat>, changed: () => void, noWorkspaceDir?: string) {
 		this.live = live;
 		this.changed = changed;
 		this.sessionDir = join(dataDir, "sessions");
-		this.history = new History(this.sessionDir, join(dataDir, "pins.json"));
+		this.history = new History(this.sessionDir, join(dataDir, "pins.json"), noWorkspaceDir);
 		this.titles = new TitleStore(join(dataDir, "titles.json"));
 	}
 
-	list(active: string | undefined, workspace: string): ChatList {
+	list(active: string | undefined, workspace: string | null): ChatList {
 		const saved = this.history.list();
 		const savedPaths = new Set(saved.map((chat) => chat.path));
 		const liveByPath = new Map<string, LiveChat>();
@@ -104,7 +104,7 @@ export class Conversations {
 		}
 		chats.sort((a, b) => b.modified - a.modified);
 		const foreground = active ? this.live.get(active) : undefined;
-		return { chats, foreground: foreground?.id, foregroundCwd: foreground?.cwd ?? workspace, grants: [...(foreground?.attached ?? [])] };
+		return { chats, foreground: foreground?.id, foregroundCwd: foreground ? foreground.cwd : workspace, grants: [...(foreground?.attached ?? [])] };
 	}
 
 	findLive(key: string): LiveChat | undefined {

@@ -42,7 +42,7 @@ globalThis.testAgent = (options) => {
 	const stopped = Promise.withResolvers();
 	const id = agents.length;
 	const agent = {
-		system: options.systemPrompt, path: join(sessions, `sample-${id}.jsonl`), access: options.accessFile, emit: options.onEvent, replies: [],
+		system: options.systemPrompt, workspace: options.workspace, path: join(options.dataDir, "sessions", `sample-${id}.jsonl`), access: options.accessFile, emit: options.onEvent, replies: [],
 		newSession: async () => {}, switchSession: async (path) => { agent.path = path; },
 		getSessionFile: async () => agent.path, getMessages: async () => [],
 		exited: stopped.promise, stop: async () => stopped.resolve(0),
@@ -50,7 +50,7 @@ globalThis.testAgent = (options) => {
 			if (agent.reject) throw new Error("Agent rejected the message.");
 			if (!existsSync(agent.path)) {
 				const entries = [
-					{ type: "session", cwd: folder },
+					{ type: "session", cwd: options.workspace },
 					{ type: "message", id: "u", parentId: null, message: { role: "user", content } },
 					{ type: "message", id: "a", parentId: "u", message: { role: "assistant", content: [{ type: "text", text: "Done" }] } },
 				];
@@ -205,6 +205,45 @@ try {
 	assert.equal(desk.chats().foreground, undefined);
 	assert.ok(!agents.some((agent) => existsSync(agent.access)));
 	console.log("PASS shutdown revokes temporary permissions and waits for a late-starting engine to stop");
+
+	// Starting, persisting, and reopening a chat without any workspace folder.
+	const folderlessData = join(root, "profile-folderless");
+	mkdirSync(join(folderlessData, "sessions"), { recursive: true });
+	mkdirSync(join(folderlessData, "models"), { recursive: true });
+	writeFileSync(join(folderlessData, "models", weights.file), "sample");
+	const folderlessOptions = { ...options, dataDir: folderlessData, defaultWorkspace: null };
+	desk = new Supervisor(folderlessOptions);
+	desk.model = model;
+	await desk.start();
+	assert.equal(desk.settings.workspace, null);
+	assert.equal(desk.chats().foregroundCwd, null);
+	const noFolderAgent = agents.at(-1);
+	assert.deepEqual(JSON.parse(readFileSync(noFolderAgent.access, "utf8")).roots, []);
+	await desk.prompt(desk.chats().foreground, "Quick question without a folder", []);
+	noFolderAgent.finish();
+	assert.equal(desk.chats().chats[0].cwd, null);
+	await desk.setWorkspace(folder);
+	assert.equal(desk.settings.workspace, folder);
+	await desk.newChat();
+	assert.equal(desk.chats().foregroundCwd, folder);
+	await desk.setWorkspace(null);
+	assert.equal(desk.settings.workspace, null);
+	assert.equal(desk.chats().foregroundCwd, null);
+	await desk.shutdown();
+
+	// Reopening the folderless chat in a fresh Supervisor preserves cwd === null and empty roots.
+	desk = new Supervisor({ ...folderlessOptions, defaultWorkspace: folder });
+	desk.model = model;
+	await desk.start();
+	assert.equal(desk.settings.workspace, null);
+	assert.equal(desk.chats().chats.length, 1);
+	assert.equal(desk.chats().chats[0].cwd, null);
+	const reopenedFolderless = await desk.openChat(desk.chats().chats[0].key);
+	assert.equal(reopenedFolderless.messages.length, 2);
+	assert.equal(desk.chats().foregroundCwd, null);
+	assert.deepEqual(JSON.parse(readFileSync(agents.at(-1).access, "utf8")).roots, []);
+	await desk.shutdown();
+	console.log("PASS chats can start, persist, switch, and reopen without an open folder");
 } finally {
 	title.resolve();
 	engineGate?.release.resolve();

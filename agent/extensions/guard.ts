@@ -22,7 +22,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, sep } from "node:path";
+import { basename, dirname, isAbsolute, sep } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { loadAccess } from "./access.ts";
 import { registerDelete } from "./delete.ts";
@@ -32,7 +32,7 @@ import { fileRevision } from "./read-cache.ts";
 import { isPrivateHost } from "./net-address.ts";
 import { canonical, MAX_LIST_ENTRIES, normalizeToolPath, readFileArgument, resolveBuiltinToolPath, resolveToolPath } from "./paths.ts";
 import { isInside, refusalFor } from "./protect.ts";
-import { TOOL_CATALOG, toolsFor } from "./tool-catalog.ts";
+import { TOOL_CATALOG, toolDescription, toolsFor } from "./tool-catalog.ts";
 
 /** Refusals allowed per request before the tools are switched off. */
 const MAX_REFUSALS = 3;
@@ -63,6 +63,30 @@ const FULL_ACCESS_RULES: Array<[startsWith: string, replacement: string]> = [
 	[
 		"- The shared folder is your current working directory.",
 		"- The shared folder is your current working directory. The user has also given you full access: you can open other folders on this computer by their full path. If what the user wants is not in the shared folder, list your home folder (~) and look from there.",
+	],
+	[
+		"- You can only reach",
+		"- Passwords, keys, hidden files, app data and system files stay off limits. If a tool is refused, stop retrying and tell the user what you could not open. Never suggest terminal commands.",
+	],
+];
+
+/** Replaces the prompt's folder rules when a chat was started without a folder. */
+const NO_FOLDER_RULES: Array<[startsWith: string, replacement: string]> = [
+	[
+		"- The shared folder is your current working directory.",
+		"- No folder is open in this chat. You cannot browse or save files on the user's computer unless they choose a folder.",
+	],
+	[
+		"- You can only reach",
+		"- You can only reach files the user attaches to a message (and web pages when Web access is on). If the user asks to browse or save files, stop retrying and tell them they can choose a folder with the folder button under the message box, or attach files with the + button. Never suggest terminal commands.",
+	],
+];
+
+/** Replaces the prompt's folder rules when a chat has no folder open, but full access is on. */
+const NO_FOLDER_FULL_ACCESS_RULES: Array<[startsWith: string, replacement: string]> = [
+	[
+		"- The shared folder is your current working directory.",
+		"- No folder is open in this chat, so do not use relative paths. The user has given you full access: you can open folders and save files on this computer by their full path (starting with ~/). If needed, list the home folder (~) and look from there.",
 	],
 	[
 		"- You can only reach",
@@ -117,10 +141,11 @@ export default function (pi: ExtensionAPI) {
 			seen.clear();
 			stale = 0;
 		}
+		const hasFolder = access.roots.length > 0;
 		const disabled = access.answerNow || stale >= MAX_STALE_RESULTS || refusals >= MAX_REFUSALS || calls >= MAX_CALLS;
-		const active = disabled ? [] : toolsFor(access.web).filter((tool) => !subset || subset.includes(tool.name));
+		const active = disabled ? [] : toolsFor(access).filter((tool) => !subset || subset.includes(tool.name));
 		pi.setActiveTools(active.map((tool) => tool.name));
-		const descriptions = active.map((tool) => `- ${tool.name}: ${access.full ? tool.fullDescription ?? tool.description : tool.description}`);
+		const descriptions = active.map((tool) => `- ${tool.name}: ${toolDescription(tool, access)}`);
 		if (!access.web) descriptions.push(SEARCH_OFF_LINE);
 		let systemPrompt = event.systemPrompt.replace("{{tools}}", descriptions.join("\n"));
 		if (access.answerNow) {
@@ -130,9 +155,12 @@ export default function (pi: ExtensionAPI) {
 		}
 		let message: { customType: string; content: string; display: false } | undefined;
 
-		// The prompt says only the shared folder can be reached; with full access that is no longer so.
-		if (access.full) {
-			systemPrompt = systemPrompt.split("\n").map((line) => FULL_ACCESS_RULES.find(([start]) => line.startsWith(start))?.[1] ?? line).join("\n");
+		// Adjust the folder rules for full access and for chats started without a folder.
+		const rules = hasFolder
+			? access.full ? FULL_ACCESS_RULES : undefined
+			: access.full ? NO_FOLDER_FULL_ACCESS_RULES : NO_FOLDER_RULES;
+		if (rules) {
+			systemPrompt = systemPrompt.split("\n").map((line) => rules.find(([start]) => line.startsWith(start))?.[1] ?? line).join("\n");
 		}
 
 		// With web access off the model is not offered search at all, so it does
@@ -236,6 +264,32 @@ export default function (pi: ExtensionAPI) {
 			return undefined;
 		}
 
+		const hasFolder = access.roots.length > 0;
+		const action = tool.change === "write" ? "saved" : tool.change === "trash" ? "deleted" : "opened";
+		if (!hasFolder) {
+			const trimmed = tool.pathResolver === "builtin"
+				? rawPath.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "")
+				: normalized;
+			const explicit =
+				isAbsolute(trimmed) ||
+				trimmed === "~" ||
+				trimmed.startsWith("~/") ||
+				trimmed.startsWith("~\\") ||
+				(tool.pathResolver === "builtin" && trimmed.startsWith("file://"));
+			if (!explicit) {
+				if (access.full) {
+					return {
+						block: true,
+						reason: `No folder is open in this chat, so relative paths like "${rawPath}" cannot be used. Pass a full path (for example starting with ~/) or tell the user they can choose a folder with the folder button under the message box.`,
+					};
+				}
+				return {
+					block: true,
+					reason: `No folder is open in this chat, so "${rawPath}" cannot be ${action}. Only attached files are available. ${USER_OPTIONS}`,
+				};
+			}
+		}
+
 		let path: string;
 		try {
 			path = (tool.pathResolver === "builtin" ? resolveBuiltinToolPath : resolveToolPath)(rawPath, ctx.cwd);
@@ -248,16 +302,22 @@ export default function (pi: ExtensionAPI) {
 			if (event.toolName === "grep" && access.files.some((file) => canonical(file) === path)) {
 				return { block: true, reason: "To search this attachment, use read with file and query." };
 			}
+			if (!hasFolder) {
+				return {
+					block: true,
+					reason: `No folder is open in this chat, so "${rawPath}" cannot be ${action}. Only attached files are available. ${USER_OPTIONS}`,
+				};
+			}
 			return {
 				block: true,
 				reason: `"${rawPath}" is outside the folder the user shared, so it cannot be opened. Only ${ctx.cwd} and attached files are available. ${USER_OPTIONS}`,
 			};
 		}
 		if (refusal) {
-			const action = tool.change === "write" ? "saved there" : tool.change === "trash" ? "deleted" : "opened";
+			const protectedAction = tool.change === "write" ? "saved there" : tool.change === "trash" ? "deleted" : "opened";
 			return {
 				block: true,
-				reason: `"${rawPath}" is protected: ${refusal.protected}. It cannot be ${action}${access.full ? ", even with full access" : ""}. Do not retry; tell the user.`,
+				reason: `"${rawPath}" is protected: ${refusal.protected}. It cannot be ${protectedAction}${access.full ? ", even with full access" : ""}. Do not retry; tell the user.`,
 			};
 		}
 

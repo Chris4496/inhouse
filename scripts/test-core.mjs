@@ -18,7 +18,9 @@ import { join } from "node:path";
 import { evaluateExpression, formatResult } from "../agent/extensions/math.ts";
 import { extractionNote } from "../agent/extensions/documents/records.ts";
 import { isPrivateAddress, isPrivateHost } from "../agent/extensions/net-address.ts";
+import { endPrompt } from "../agent/extensions/prompt-end.ts";
 import { protectedFromFullAccess } from "../agent/extensions/protect.ts";
+import { TOOL_CATALOG, toolDescription, toolsFor } from "../agent/extensions/tool-catalog.ts";
 import { loadPreferences, savePreferences } from "../src/core/preferences.ts";
 import { activitySummary, collectSources, excerptLabel, fieldReference, inReference, laterFileChanges, locate, readReference, referenceText, reviewFiles, savedFiles } from "../src/renderer/evidence.ts";
 import { pageAddress, searchHits, webAddress } from "../src/renderer/web-sources.ts";
@@ -651,6 +653,57 @@ const tests = {
 		assert.equal(readFileSync(target, "utf8"), '{"v":1}');
 		writeFileAtomic(target, '{"v":2}');
 		assert.equal(readFileSync(target, "utf8"), '{"v":2}');
+	},
+	async "history treats the internal no-workspace folder as null while preserving real folders"() {
+		const sessionDir = join(temp, "sessions-folderless");
+		const noWorkspaceDir = join(temp, "no-workspace");
+		const projectDir = join(temp, "project");
+		mkdirSync(sessionDir, { recursive: true });
+		mkdirSync(noWorkspaceDir, { recursive: true });
+		mkdirSync(projectDir, { recursive: true });
+		const writeSession = (name, cwd, text) => {
+			const entries = [
+				{ type: "session", cwd },
+				{ type: "message", id: "1", parentId: null, message: { role: "user", content: text } },
+			];
+			writeFileSync(join(sessionDir, name), `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
+		};
+		writeSession("folderless.jsonl", noWorkspaceDir, "Hello without a folder");
+		writeSession("empty-cwd.jsonl", "", "Empty cwd session");
+		writeSession("with-folder.jsonl", projectDir, "Hello with a folder");
+
+		const history = new History(sessionDir, join(temp, "folderless-pins.json"), noWorkspaceDir);
+		await history.initialize();
+		const byTitle = new Map(history.list().map((chat) => [chat.title, chat.cwd]));
+		assert.equal(byTitle.get("Hello without a folder"), null);
+		assert.equal(byTitle.get("Empty cwd session"), null);
+		assert.equal(byTitle.get("Hello with a folder"), projectDir);
+
+		const prefsFile = join(temp, "folderless-settings.json");
+		const defaults = { workspace: projectDir, web: false, autoUpdates: false, fullAccess: false, rememberFullAccess: false, model: "test", theme: "system" };
+		savePreferences(prefsFile, { ...defaults, workspace: null });
+		assert.equal(loadPreferences(prefsFile, defaults, () => true).workspace, null);
+	},
+	"endPrompt omits the working directory when no folder is open"() {
+		const raw = "You are Inhouse.\n\n<cwd>\n/tmp/no-workspace\n</cwd>\n";
+		assert.equal(endPrompt(raw, null, "2026-10-22"), "You are Inhouse.\n\nCurrent date: 2026-10-22");
+		assert.equal(
+			endPrompt(raw, "/tmp/work", "2026-10-22"),
+			"You are Inhouse.\n\nCurrent date: 2026-10-22\nCurrent working directory: /tmp/no-workspace",
+		);
+	},
+	"tool catalog limits file tools when no folder is open"() {
+		const names = (access) => toolsFor(access).map((tool) => tool.name);
+		assert.deepEqual(names({ roots: [], files: [], web: true, full: false }), ["read", "search", "calculate", "ask"]);
+		assert.deepEqual(names({ roots: [], files: ["/a.pdf"], web: false, full: false }), ["read", "calculate", "ask"]);
+		assert.deepEqual(names({ roots: [], files: [], web: false, full: false }), ["calculate", "ask"]);
+		assert.deepEqual(names({ roots: [], files: [], web: true, full: true }), TOOL_CATALOG.map((tool) => tool.name));
+		assert.deepEqual(names({ roots: ["/work"], files: [], web: true, full: false }), TOOL_CATALOG.map((tool) => tool.name));
+
+		const readTool = TOOL_CATALOG.find((tool) => tool.name === "read");
+		const writeTool = TOOL_CATALOG.find((tool) => tool.name === "write");
+		assert.match(toolDescription(readTool, { roots: [], files: [], web: true, full: false }), /attachment/);
+		assert.match(toolDescription(writeTool, { roots: [], files: [], web: true, full: true }), /full path/);
 	},
 	async "model downloads auto-retry transient network failures"() {
 		const file = { file: "retry-model.gguf", size: 6, sha256: createHash("sha256").update("abcdef").digest("hex") };

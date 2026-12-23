@@ -230,7 +230,10 @@ function registerIpc(desk: Supervisor, updates: Updates): void {
 	ipcMain.handle("desk:set-theme", (_event, theme: unknown) => {
 		if (theme === "system" || theme === "light" || theme === "dark") desk.setTheme(theme);
 	});
-	ipcMain.handle("desk:open-workspace", () => shell.openPath(desk.chats().foregroundCwd));
+	ipcMain.handle("desk:open-workspace", () => {
+		const cwd = desk.chats().foregroundCwd;
+		return cwd ? shell.openPath(cwd) : "";
+	});
 	// The page is loaded from a file, where the browser's own clipboard API is unavailable.
 	ipcMain.handle("desk:copy-text", (_event, text: unknown) => {
 		if (typeof text !== "string") return;
@@ -259,9 +262,10 @@ function registerIpc(desk: Supervisor, updates: Updates): void {
 	});
 	ipcMain.handle("desk:pick-files", async () => {
 		if (!window) return [];
+		const cwd = desk.chats().foregroundCwd;
 		const result = await dialog.showOpenDialog(window, {
 			title: "Attach files",
-			defaultPath: desk.chats().foregroundCwd,
+			...(cwd ? { defaultPath: cwd } : {}),
 			properties: ["openFile", "multiSelections"],
 		});
 		if (result.canceled) return [];
@@ -273,15 +277,20 @@ function registerIpc(desk: Supervisor, updates: Updates): void {
 		if (typeof path === "string" && path) offeredFiles.add(path);
 	});
 	ipcMain.handle("desk:set-workspace", async (_event, path: unknown) => {
+		if (path === null) {
+			await desk.setWorkspace(null);
+			return;
+		}
 		// Only folders the user already picked once can be selected without the system dialog.
 		if (typeof path === "string" && desk.knownWorkspaces().includes(path) && existsSync(path)) await desk.setWorkspace(path);
 	});
 	ipcMain.handle("desk:choose-workspace", async () => {
 		if (!window) return;
+		const cwd = desk.chats().foregroundCwd;
 		const result = await dialog.showOpenDialog(window, {
 			title: "Choose the folder Inhouse can use",
 			message: "Inhouse can read and save files in this folder.",
-			defaultPath: desk.chats().foregroundCwd,
+			...(cwd ? { defaultPath: cwd } : {}),
 			properties: ["openDirectory", "createDirectory"],
 		});
 		const folder = result.filePaths[0];
@@ -330,7 +339,7 @@ if (!app.requestSingleInstanceLock()) {
 		supervisor = new Supervisor({
 			runtimeDir: process.env.INHOUSE_RUNTIME ?? join(resources, "runtime"),
 			dataDir: app.getPath("userData"),
-			defaultWorkspace: process.env.INHOUSE_WORKSPACE ?? join(app.getPath("documents"), "Inhouse"),
+			defaultWorkspace: process.env.INHOUSE_WORKSPACE || null,
 			node: nodeRuntime(),
 			onModelTask: (task) => send("desk:model-task", task),
 			onStatus: (status) => {

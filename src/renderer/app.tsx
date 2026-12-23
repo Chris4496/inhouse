@@ -27,6 +27,8 @@ interface Starter {
 	icon: ReactNode;
 	/** Number of files to ask for before sending. */
 	files?: number;
+	/** Only shown when a folder is open. */
+	needsFolder?: boolean;
 	prompt: string;
 }
 
@@ -46,7 +48,7 @@ const STARTERS: Starter[] = [
 		prompt: "Read both attached files, one at a time. Compare what stayed the same and what changed or conflicts in a table. Name both files in the column headers. Cite the line numbers before │ for the changed items.",
 	},
 	{ title: "Research a topic", label: "Research", icon: <CompassIcon />, prompt: "Research this and give me a short briefing with sources: " },
-	{ title: "Find a file", label: "Find a file", icon: <SearchIcon />, prompt: "Find a file in the shared folder: " },
+	{ title: "Find a file", label: "Find a file", icon: <SearchIcon />, needsFolder: true, prompt: "Find a file in the shared folder: " },
 	{ title: "Draft an email", label: "Draft email", icon: <MailIcon />, prompt: "Draft a short, polite email to [who] about [what]. " },
 ];
 
@@ -91,8 +93,8 @@ function readCollapsed(): boolean {
 
 function App() {
 	const [status, setStatus] = useState<Status>({ phase: "checking" });
-	const [settings, setSettings] = useState<Settings>({ workspace: "", web: false, autoUpdates: false, theme: "system", fullAccess: false, rememberFullAccess: false, model: "" });
-	const [chats, setChats] = useState<ChatList>({ chats: [], foregroundCwd: "", grants: [] });
+	const [settings, setSettings] = useState<Settings>({ workspace: null, web: false, autoUpdates: false, theme: "system", fullAccess: false, rememberFullAccess: false, model: "" });
+	const [chats, setChats] = useState<ChatList>({ chats: [], foregroundCwd: null, grants: [] });
 	const [conversations, dispatchChats] = useReducer(chatsReducer, {});
 	const [drafts, changeDraft] = useReducer(draftsReducer, {});
 	const keys = useRef(new Map<string, string>());
@@ -171,7 +173,7 @@ function App() {
 	const chatId = chats.foreground;
 	foregroundId.current = chatId;
 	const active = chatId ? chats.chats.find((entry) => entry.id === chatId) : undefined;
-	const draftKey = active?.key ?? `new:${chats.foregroundCwd}`;
+	const draftKey = active?.key ?? `new:${chats.foregroundCwd ?? ""}`;
 	const { text: draft, files } = drafts[draftKey] ?? blank;
 	const setDraft = (text: string) => changeDraft({ type: "text", key: draftKey, text });
 	// A first message gives a draft a durable session path. A chat reopened
@@ -465,8 +467,10 @@ function App() {
 
 	const activeKey = opening ?? active?.key;
 	const stopped = !chatId ? chats.chats.find((entry) => entry.path && entry.path === previousSession.current) : undefined;
-	const workspace = (preview && chats.chats.find((entry) => entry.key === preview.key)?.cwd) || chats.foregroundCwd;
-	const recentFolders = [...new Set([settings.workspace, ...chats.chats.map((saved) => saved.cwd)])];
+	const previewedChat = preview ? chats.chats.find((entry) => entry.key === preview.key) : undefined;
+	const workspace = previewedChat ? previewedChat.cwd : chats.foregroundCwd;
+	const recentFolders = [...new Set([settings.workspace, ...chats.chats.map((saved) => saved.cwd)].filter((folder): folder is string => Boolean(folder)))];
+	const visibleStarters = STARTERS.filter((starter) => !starter.needsFolder || workspace !== null);
 	const model = "model" in status ? status.model : undefined;
 
 	const slidingTitle = useSlidingText<HTMLHeadingElement>();
@@ -524,7 +528,7 @@ function App() {
 				<div className="flex min-w-0 items-center gap-1.5">
 				{empty ? (
 					<ProjectPicker workspace={workspace} recent={recentFolders} disabled={!ready} platform={platform} />
-				) : (
+				) : workspace ? (
 					<button
 						type="button"
 						className={cn(ghostButton, "flex min-w-0 max-w-[260px] items-center gap-1.5")}
@@ -534,6 +538,11 @@ function App() {
 						<FolderIcon />
 						<span className="truncate">{fileName(workspace)}</span>
 					</button>
+				) : (
+					<span className="flex items-center gap-1.5 px-2 text-muted" data-testid="no-folder" title="This chat was started without a folder">
+						<FolderIcon />
+						<span>No folder</span>
+					</span>
 				)}
 				{settings.fullAccess && (
 					<span
@@ -682,8 +691,14 @@ function App() {
 							{greeting()}
 						</h1>
 						<div className="w-full max-w-[680px]">{composer}</div>
-						<div className="mt-5 grid w-full max-w-[540px] grid-cols-1 gap-1 @min-[340px]/home:grid-cols-5" data-testid="starters">
-							{STARTERS.map((starter) => (
+						<div
+							className={cn(
+								"mt-5 grid w-full max-w-[540px] grid-cols-1 gap-1",
+								visibleStarters.length === 4 ? "@min-[340px]/home:grid-cols-4" : "@min-[340px]/home:grid-cols-5",
+							)}
+							data-testid="starters"
+						>
+							{visibleStarters.map((starter) => (
 								<button
 									type="button"
 									key={starter.title}
@@ -702,7 +717,7 @@ function App() {
 					</div>
 				) : (
 					<>
-						<Conversation key={conversationKey} chat={chat} workspace={workspace} platform={platform}
+						<Conversation key={conversationKey} chat={chat} workspace={workspace ?? ""} platform={platform}
 							locked={chat.busy || busyElsewhere || Boolean(opening)} scroller={scroller} pinned={pinned}
 							resubmit={resubmit} find={find && !opening}
 							closeFind={closeFind} loadEarlier={loadEarlier} />

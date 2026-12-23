@@ -31,8 +31,8 @@ function dayLabel(timestamp: number): string {
 function groupsFor(chats: ChatSummary[], workspace: boolean) {
 	const groups = new Map<string, { key: string; label: string; chats: ChatSummary[] }>();
 	for (const chat of chats) {
-		const key = chat.pinned ? "pinned" : workspace ? `folder:${chat.cwd}` : dayLabel(chat.modified);
-		const label = chat.pinned ? "Pinned" : workspace ? fileName(chat.cwd) || chat.cwd : key;
+		const key = chat.pinned ? "pinned" : workspace ? (chat.cwd ? `folder:${chat.cwd}` : "folder:none") : dayLabel(chat.modified);
+		const label = chat.pinned ? "Pinned" : workspace ? (chat.cwd ? fileName(chat.cwd) || chat.cwd : "No folder") : key;
 		if (!groups.has(key)) groups.set(key, { key, label, chats: [] });
 		groups.get(key)?.chats.push(chat);
 	}
@@ -109,7 +109,7 @@ function ChatRow(props: {
 						className={cn("flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-left text-[0.92rem]", active && "font-medium")}
 						data-testid="chat-open"
 						aria-current={active ? "page" : undefined}
-						title={`${chat.title}\n${chat.cwd}`}
+						title={chat.cwd ? `${chat.title}\n${chat.cwd}` : chat.title}
 						disabled={!props.enabled}
 						onKeyDown={props.onNavigate}
 						onClick={() => props.onOpen(chat)}
@@ -248,7 +248,7 @@ export function Sidebar(props: {
 		return () => { active = false; window.clearTimeout(timer); };
 	}, [needle, latest]);
 	const filtered = needle
-		? props.chats.filter((chat) => chat.title.toLowerCase().includes(needle) || chat.cwd.toLowerCase().includes(needle) || excerpts?.has(chat.key))
+		? props.chats.filter((chat) => chat.title.toLowerCase().includes(needle) || (chat.cwd?.toLowerCase().includes(needle) ?? false) || excerpts?.has(chat.key))
 		: props.chats;
 	const ordered = [...filtered.filter((chat) => chat.pinned), ...filtered.filter((chat) => !chat.pinned)];
 	const groups = groupsFor(ordered.slice(0, limit), byWorkspace);
@@ -326,7 +326,7 @@ export function Sidebar(props: {
 				)}
 				{groups.map((group) => (
 					<section className="mb-4" key={group.key}>
-						<h2 className="truncate px-2.5 pb-1.5 text-[0.8rem] font-semibold text-muted" title={byWorkspace ? group.chats[0]?.cwd : undefined}>{group.label}</h2>
+						<h2 className="truncate px-2.5 pb-1.5 text-[0.8rem] font-semibold text-muted" title={byWorkspace ? (group.chats[0]?.cwd ?? undefined) : undefined}>{group.label}</h2>
 						<ul className="flex flex-col gap-1">
 							{group.chats.map((chat) => (
 								<ChatRow

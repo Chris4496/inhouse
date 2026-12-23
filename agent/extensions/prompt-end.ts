@@ -15,6 +15,7 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { loadAccess } from "./access.ts";
 
 /**
  * pi 1.x's working-folder section. pi puts it last, but the guard may already
@@ -29,10 +30,11 @@ function today(): string {
 	return `${now.getFullYear()}-${month}-${day}`;
 }
 
-export function endPrompt(systemPrompt: string, cwd: string, date = today(), relativeCwd = false): string {
+export function endPrompt(systemPrompt: string, cwd: string | null, date = today(), relativeCwd = false): string {
 	if (systemPrompt.includes("\nCurrent date: ")) return systemPrompt;
 	const section = CWD_SECTION.exec(systemPrompt);
 	const body = (section ? systemPrompt.replace(CWD_SECTION, "\n\n") : systemPrompt).trimEnd();
+	if (!cwd) return `${body}\n\nCurrent date: ${date}`;
 	// In a benchmark, vary just this label. pi, its tools and their access checks retain the real cwd.
 	const location = relativeCwd ? "." : section?.[1] ?? cwd;
 	return `${body}\n\nCurrent date: ${date}\nCurrent working directory: ${location}`;
@@ -40,7 +42,8 @@ export function endPrompt(systemPrompt: string, cwd: string, date = today(), rel
 
 export default function promptEnd(pi: ExtensionAPI) {
 	pi.on("before_agent_start", (event, ctx) => {
-		const systemPrompt = endPrompt(event.systemPrompt, ctx.cwd, today(), process.env.INHOUSE_BENCH_RELATIVE_CWD === "1");
+		const cwd = loadAccess().roots.length > 0 ? ctx.cwd : null;
+		const systemPrompt = endPrompt(event.systemPrompt, cwd, today(), process.env.INHOUSE_BENCH_RELATIVE_CWD === "1");
 		return systemPrompt === event.systemPrompt ? undefined : { systemPrompt };
 	});
 }

@@ -19,8 +19,8 @@ export interface SupervisorOptions {
 	runtimeDir: string;
 	/** Per-user data: models, sessions, logs, settings. */
 	dataDir: string;
-	/** Used when the user has not chosen a folder yet. */
-	defaultWorkspace: string;
+	/** Used when the user has not chosen a folder yet; null or omitted starts without a folder. */
+	defaultWorkspace?: string | null;
 	node: { command: string; env: Record<string, string> };
 	/** Controlled experiments only. The desktop process never passes these overrides. */
 	benchmark?: { instructions?: string; maxContinuations?: number };
@@ -54,6 +54,8 @@ export class Supervisor {
 	private readonly library: ModelLibrary;
 	private readonly accessDir: string;
 	private readonly settingsFile: string;
+	/** Empty internal working directory used when a chat runs without an open folder. */
+	private readonly noWorkspaceDir: string;
 	/** This run's logs: one folder per launch, so a crash's logs survive the next one. */
 	private readonly logDir: string;
 	private readonly live = new Map<string, LiveChat>();
@@ -71,10 +73,12 @@ export class Supervisor {
 		this.options = options;
 		this.accessDir = join(options.dataDir, "access");
 		this.settingsFile = join(options.dataDir, "settings.json");
-		this.conversations = new Conversations(options.dataDir, this.live, () => this.emitChats());
+		this.noWorkspaceDir = join(options.dataDir, "no-workspace");
+		this.conversations = new Conversations(options.dataDir, this.live, () => this.emitChats(), this.noWorkspaceDir);
 		this.logDir = startLogs(join(options.dataDir, "logs"));
 		rmSync(this.accessDir, { recursive: true, force: true });
 		mkdirSync(this.accessDir, { recursive: true });
+		mkdirSync(this.noWorkspaceDir, { recursive: true });
 
 		// INHOUSE_MODEL overrides the automatic and the saved choice (for testing other tiers).
 		const override = process.env.INHOUSE_MODEL ? getModel(process.env.INHOUSE_MODEL) : undefined;
@@ -84,7 +88,7 @@ export class Supervisor {
 		this.library = new ModelLibrary(options.dataDir, choices);
 
 		this.settings = loadPreferences(this.settingsFile, {
-			workspace: options.defaultWorkspace, web: false, autoUpdates: false, theme: "system", fullAccess: false, rememberFullAccess: false, model: model.id,
+			workspace: options.defaultWorkspace ?? null, web: false, autoUpdates: false, theme: "system", fullAccess: false, rememberFullAccess: false, model: model.id,
 		}, isDirectory);
 		if (!override) model = this.library.choices.find((choice) => choice.id === this.settings.model) ?? model;
 
@@ -256,7 +260,7 @@ export class Supervisor {
 			}
 			const saved = this.conversations.history.get(key);
 			if (!saved) throw new Error("That chat is no longer available.");
-			if (!isDirectory(saved.cwd)) throw new Error(`The folder for this chat is gone: ${saved.cwd}`);
+			if (saved.cwd !== null && !isDirectory(saved.cwd)) throw new Error(`The folder for this chat is gone: ${saved.cwd}`);
 
 			const chat = await this.createChat(saved.cwd, saved.path);
 			chat.title = saved.title;
@@ -415,7 +419,8 @@ export class Supervisor {
 
 	/** Folders the user has worked in, most recent first. */
 	knownWorkspaces(): string[] {
-		return [...new Set([this.settings.workspace, ...this.conversations.history.list().map((chat) => chat.cwd)])];
+		const folders = [this.settings.workspace, ...this.conversations.history.list().map((chat) => chat.cwd)];
+		return [...new Set(folders.filter((folder): folder is string => typeof folder === "string" && folder.length > 0))];
 	}
 
 	setWeb(enabled: boolean): void {
@@ -446,13 +451,14 @@ export class Supervisor {
 	}
 
 	/**
-	 * Sets the folder for new chats. A chat keeps the folder it started in, so
-	 * an empty chat on screen is replaced by one in the new folder.
+	 * Sets the folder for new chats (or clears it when null). A chat keeps the
+	 * folder it started in, so an empty chat on screen is replaced by one in the
+	 * new folder.
 	 */
-	setWorkspace(workspace: string): Promise<void> {
+	setWorkspace(workspace: string | null): Promise<void> {
 		return this.serial(async () => {
 			if (workspace === this.settings.workspace) return;
-			if (!isDirectory(workspace)) throw new Error("That folder is no longer available.");
+			if (workspace !== null && !isDirectory(workspace)) throw new Error("That folder is no longer available.");
 			this.settings = { ...this.settings, workspace };
 			this.saveSettings();
 			const current = this.foregroundChat();
@@ -474,8 +480,8 @@ export class Supervisor {
 		const target = realPath(resolve(path));
 		const chat = this.foregroundChat();
 		if (chat) {
-			const cwd = realPath(chat.cwd);
-			if (within(target, cwd) || chat.attached.has(target)) return true;
+			if (chat.cwd !== null && within(target, realPath(chat.cwd))) return true;
+			if (chat.attached.has(target)) return true;
 		}
 		// With full access the assistant can save elsewhere in the home folder,
 		// cloud drives under ~/Library, and external/data drives; keep the exact
@@ -540,7 +546,8 @@ export class Supervisor {
 			});
 			// The first chat doubles as the check that the assistant itself starts.
 			this.setStatus({ phase: "starting", step: "assistant", model });
-			mkdirSync(this.settings.workspace, { recursive: true });
+			if (this.settings.workspace) mkdirSync(this.settings.workspace, { recursive: true });
+			else mkdirSync(this.noWorkspaceDir, { recursive: true });
 			await this.show(await this.createChat(this.settings.workspace));
 			if (!this.shuttingDown && this.llama === llama) this.setStatus({ phase: "ready", model });
 		} catch (error) {
@@ -553,7 +560,7 @@ export class Supervisor {
 	}
 
 	/** Starts an agent for a new chat, or for a saved one when given its session file, and waits until it is up. */
-	private async createChat(cwd: string, sessionPath?: string): Promise<LiveChat> {
+	private async createChat(cwd: string | null, sessionPath?: string): Promise<LiveChat> {
 		const chat = this.startChat(cwd, sessionPath);
 		try {
 			await chat.ready;
@@ -568,9 +575,11 @@ export class Supervisor {
 	 * Starts an agent without waiting for it, so an empty chat can be on screen
 	 * at once. `ready` tells when it is up.
 	 */
-	private startChat(cwd: string, sessionPath?: string): LiveChat {
+	private startChat(cwd: string | null, sessionPath?: string): LiveChat {
 		const llama = this.llama;
 		if (!llama || this.shuttingDown) throw new Error("The assistant is not ready yet.");
+		const agentCwd = cwd ?? this.noWorkspaceDir;
+		if (cwd === null) mkdirSync(this.noWorkspaceDir, { recursive: true });
 		const id = `chat-${++this.nextChatId}`;
 		const accessFile = join(this.accessDir, `${id}.json`);
 		const logFile = join(this.logDir, `agent-${id}.log`);
@@ -598,7 +607,7 @@ export class Supervisor {
 			node: this.options.node,
 			runtimeDir: this.options.runtimeDir,
 			dataDir: this.options.dataDir,
-			workspace: cwd,
+			workspace: agentCwd,
 			accessFile,
 			systemPrompt: this.options.benchmark?.instructions ? `${systemPrompt.trimEnd()}\n\n${this.options.benchmark.instructions}` : systemPrompt,
 			model: this.model,
@@ -780,7 +789,7 @@ export class Supervisor {
 	}
 
 	private writeAccess(chat: LiveChat): void {
-		const access = { requestId: chat.requestId, roots: [chat.cwd], files: [...chat.attached], web: this.settings.web, full: this.settings.fullAccess, answerNow: chat.answerNow === "answering" };
+		const access = { requestId: chat.requestId, roots: chat.cwd ? [chat.cwd] : [], files: [...chat.attached], web: this.settings.web, full: this.settings.fullAccess, answerNow: chat.answerNow === "answering" };
 		writeFileAtomic(chat.accessFile, JSON.stringify(access, undefined, "\t"), { mode: 0o600 });
 	}
 

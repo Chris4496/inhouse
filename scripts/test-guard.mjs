@@ -488,6 +488,59 @@ const tests = {
 		assert.deepEqual(guarded.state.activeTools, []);
 	},
 
+	async "a chat without a folder disables folder tools, allows web and attached files, and blocks file access"() {
+		const prompt = `${PROMPT}\n- The shared folder is your current working directory. Do not try to look above it.\n- You can only reach the shared folder and files the user attached.`;
+		const guarded = createHarness();
+		setAccess({ roots: [], files: [], web: true, full: false });
+		const started = guarded.start(prompt);
+		assert.deepEqual(guarded.state.activeTools, ["read", "search", "calculate", "ask"]);
+		assert.match(started.systemPrompt, /No folder is open in this chat/);
+		assert.ok(!started.systemPrompt.includes("The shared folder is your current working directory."));
+
+		const refusedList = await guarded.call("ls", {});
+		assert.equal(refusedList.block, true);
+		assert.match(refusedList.reason, /No folder is open in this chat/);
+		assert.ok(!refusedList.reason.includes(workspace));
+
+		const refusedRead = await guarded.call("read", { path: "notes.txt" });
+		assert.equal(refusedRead.block, true);
+		assert.match(refusedRead.reason, /No folder is open in this chat/);
+
+		assert.equal(await guarded.call("read", { path: "https://example.com/page" }), undefined);
+		assert.equal(await guarded.call("search", { query: "hello" }), undefined);
+		assert.equal(await guarded.call("calculate", { expression: "2 + 2" }), undefined);
+
+		setAccess({ roots: [], files: [join(temp, "secret.txt")], web: false, full: false });
+		guarded.start(prompt);
+		assert.deepEqual(guarded.state.activeTools, ["read", "calculate", "ask"]);
+		assert.equal(await guarded.call("read", { path: join(temp, "secret.txt") }), undefined);
+		assert.match((await guarded.call("grep", { path: join(temp, "secret.txt"), pattern: "secret" })).reason, /use read with file and query/);
+		assert.equal((await guarded.call("write", { path: join(temp, "secret.txt"), content: "x" })).block, true);
+
+		setAccess({ roots: [], files: [], web: false, full: false });
+		guarded.start(prompt);
+		assert.deepEqual(guarded.state.activeTools, ["calculate", "ask"]);
+
+		setAccess({ roots: [workspace], files: [], web: true, full: false });
+	},
+	async "a chat without a folder with full access requires full paths and still protects secrets"() {
+		const prompt = `${PROMPT}\n- The shared folder is your current working directory. Do not try to look above it.\n- You can only reach the shared folder and files the user attached.`;
+		setAccess({ roots: [], files: [], web: true, full: true });
+		const guarded = createHarness();
+		const started = guarded.start(prompt);
+		assert.deepEqual(guarded.state.activeTools, ALL_TOOLS);
+		assert.match(started.systemPrompt, /do not use relative paths/);
+
+		assert.match((await guarded.call("ls", {})).reason, /relative paths/);
+		assert.match((await guarded.call("read", { path: "notes.txt" })).reason, /relative paths/);
+		assert.match((await guarded.call("write", { path: "new.txt", content: "x" })).reason, /relative paths/);
+
+		assert.equal(await guarded.call("read", { path: "~/Documents/report.txt" }), undefined);
+		assert.equal(await guarded.call("write", { path: "~/Documents/new.txt", content: "x" }), undefined);
+		assert.match((await guarded.call("read", { path: "~/.ssh/id_ed25519" })).reason, /is protected/);
+
+		setAccess({ roots: [workspace], files: [], web: true, full: false });
+	},
 	async "a run an extension starts keeps the request's budget"() {
 		const guarded = createHarness();
 		guarded.start();

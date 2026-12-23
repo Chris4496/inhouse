@@ -1,6 +1,6 @@
-import { createReadStream } from "node:fs";
+import { createReadStream, realpathSync } from "node:fs";
 import { open, readdir, readFile, stat } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { isContinuePrompt, messageText, splitAttachments } from "../shared/attachments.ts";
 import type { ChatMatch, HistoryPage } from "../shared/types.ts";
 import { writeFileAtomic } from "./files.ts";
@@ -59,12 +59,29 @@ async function* entries(path: string, signal?: AbortSignal, headersOnly = false)
 	}
 }
 
-export async function summarizeChat(path: string, modified: number): Promise<SavedChat | undefined> {
-	let cwd: string | undefined;
+function canonicalOrResolved(path: string): string {
+	const resolved = resolve(path);
+	let target = resolved;
+	try {
+		target = realpathSync(resolved);
+	} catch {
+		// Directory may not exist; compare the resolved path.
+	}
+	return process.platform === "win32" ? target.toLowerCase() : target;
+}
+
+function sameDirectory(a: string, b: string): boolean {
+	if (canonicalOrResolved(a) === canonicalOrResolved(b)) return true;
+	const normalize = (value: string) => (process.platform === "win32" ? value.toLowerCase() : value);
+	return normalize(resolve(a)) === normalize(resolve(b));
+}
+
+export async function summarizeChat(path: string, modified: number, noWorkspaceDir?: string): Promise<SavedChat | undefined> {
+	let cwd: string | null | undefined;
 	for await (const { entry } of entries(path, undefined, true)) {
 		if (cwd === undefined) {
 			if (entry.type !== "session" || typeof entry.cwd !== "string") return;
-			cwd = entry.cwd;
+			cwd = !entry.cwd || (noWorkspaceDir !== undefined && sameDirectory(entry.cwd, noWorkspaceDir)) ? null : entry.cwd;
 		} else if (entry.type === "message" && entry.message?.role === "user") {
 			const { text, files } = splitAttachments(messageText(entry.message.content));
 			if (!isContinuePrompt(text)) return { path, title: chatTitle(text, files), cwd, modified };
@@ -165,6 +182,7 @@ async function parallel<T>(list: T[], work: (item: T) => Promise<void>, signal?:
 export class History {
 	private readonly directory: string;
 	private readonly pinFile: string;
+	private readonly noWorkspaceDir?: string;
 	private readonly saved = new Map<string, SavedChat>();
 	private readonly pins = new Set<string>();
 	private readonly documents = new Map<string, Promise<Location[]>>();
@@ -172,9 +190,10 @@ export class History {
 	private search?: AbortController;
 	private preview?: { path: string; page: Promise<HistoryPage> };
 
-	constructor(directory: string, pinFile: string) {
+	constructor(directory: string, pinFile: string, noWorkspaceDir?: string) {
 		this.directory = directory;
 		this.pinFile = pinFile;
+		this.noWorkspaceDir = noWorkspaceDir;
 	}
 
 	initialize() {
@@ -188,7 +207,7 @@ export class History {
 			const path = join(this.directory, item.name);
 			try {
 				const { mtimeMs } = await stat(path);
-				const chat = await summarizeChat(path, mtimeMs);
+				const chat = await summarizeChat(path, mtimeMs, this.noWorkspaceDir);
 				if (chat) this.saved.set(path, chat);
 			} catch {
 				// Skip a single unreadable or concurrently removed session.
